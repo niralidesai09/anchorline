@@ -43,7 +43,7 @@ export default async function TradeTrace({ params }: { params: Promise<{ id: str
       <h2>2. Why the AI said buy</h2>
       <div className="card">
         {t.evidence_quote && (
-          <blockquote style={{ borderLeft: "3px solid #0F766E", margin: "0 0 8px", paddingLeft: 12 }}>
+          <blockquote style={{ margin: "0 0 8px", padding: "10px 12px", background: "#F0FDFA", borderRadius: 8, fontStyle: "italic" }}>
             “{t.evidence_quote}”<div className="muted small">Checked by code: these words appear in the article.</div>
           </blockquote>
         )}
