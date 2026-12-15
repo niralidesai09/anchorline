@@ -7,6 +7,7 @@ import { kvGet } from "./db";
  * The tick's database lock means this can never overlap or double-trade with the real schedulers.
  */
 export function tickIfStale() {
+  if (!process.env.VERCEL) return; // only the deployed app runs the backup, never a local preview
   after(async () => {
     try {
       const hb = await kvGet<{ at: string }>("heartbeat");
