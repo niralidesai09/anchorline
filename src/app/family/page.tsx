@@ -19,6 +19,7 @@ export default async function Family() {
   return (
     <main className="wrap">
       <Nav role={role} on="family" />
+      <p className="badge warn">SAMPLE VIEW — ownership percentages are illustrative, not real family data.</p>
       <p className="lede">
         Your family&apos;s share is worth {usd(value)}. It is {word(today)} {usd(Math.abs(today))} today.
       </p>

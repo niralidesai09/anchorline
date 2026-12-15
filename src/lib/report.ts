@@ -6,7 +6,7 @@ import { PILOT_END, PILOT_START, type MarketState } from "./market";
 
 const money = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
-const START_VALUE = 100_000;
+const START_VALUE = Number(process.env.PILOT_START_EQUITY || 100_000);
 
 export async function buildReport(kind: "daily" | "final", sinceIso: string, todayIndex = -1) {
   const base = env.publicUrl();
@@ -32,7 +32,7 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string, tod
 
   const L: string[] = [];
   const total = equity - START_VALUE;
-  L.push(`Portfolio value: ${money(equity)} (${pct((total / START_VALUE) * 100)} since the pilot started with $100,000).`);
+  L.push(`Portfolio value: ${money(equity)} (${pct((total / START_VALUE) * 100)} since the pilot started with ${money(START_VALUE)}).`);
   L.push(`Completed trades so far: ${allClosed[0].n} (${allClosed[0].wins} made money), realised result ${money(allClosed[0].pnl)}.`);
   L.push("");
   if (!bought.length && !sold.length) {

@@ -25,14 +25,17 @@ export function verifySender(rawHeaders: string, fromHeader: string, allowed: st
   if (from !== allowed.toLowerCase()) return { authenticated: false, detail: `From is ${from}, not the allowed address` };
   const fromCount = (rawHeaders.replace(/\r?\n[ \t]+/g, " ").match(/^from:/gim) || []).length;
   if (fromCount !== 1) return { authenticated: false, detail: "message has more than one From header" };
-  const ar = topAuthResults(rawHeaders);
+  const arRaw = topAuthResults(rawHeaders);
+  // Drop (comments): Gmail puts the sender-chosen envelope address inside one, which must not be parsed as a result.
+  const ar = arRaw ? arRaw.replace(/\([^)]*\)/g, " ") : null;
   if (!ar) return { authenticated: false, detail: "no Authentication-Results header" };
   if (!/^mx\.google\.com\b/i.test(ar.trim())) return { authenticated: false, detail: "top Authentication-Results was not written by Gmail" };
   const domain = allowed.split("@")[1].toLowerCase();
   const aligned = (d: string) => d === domain || d.endsWith(`.${domain}`);
-  // SPF must pass for the envelope sender's domain, and that domain must be Karthik's.
-  const spfMailFrom = (ar.match(/\bspf=pass\b[^;]*?smtp\.mailfrom=(?:[^@\s;]*@)?([a-z0-9.-]+)/i) || [])[1]?.toLowerCase();
-  const spf = !!spfMailFrom && aligned(spfMailFrom);
+  // SPF must pass for the envelope sender, and that sender must be exactly Karthik's mailbox
+  // (not just any account on the same school domain).
+  const spfMailFrom = (ar.match(/\bspf=pass\b[^;]*?smtp\.mailfrom=([^\s;]+)/i) || [])[1]?.toLowerCase();
+  const spf = !!spfMailFrom && spfMailFrom === allowed.toLowerCase();
   const dkimDomains = [...ar.matchAll(/dkim=pass[^;]*?header\.(?:i|d)=@?([a-z0-9.-]+)/gi)].map((m) => m[1].toLowerCase());
   const dkimAligned = dkimDomains.some(aligned);
   const dmarcFrom = (ar.match(/\bdmarc=pass\b[^;]*?header\.from=([a-z0-9.-]+)/i) || [])[1]?.toLowerCase();

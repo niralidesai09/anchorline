@@ -173,7 +173,8 @@ export async function ensureSchema() {
 
 export async function currentConfig(): Promise<{ version: number; config: PilotConfig }> {
   const [row] = await sql()`select version, config from config_versions order by version desc limit 1`;
-  return { version: row.version, config: normalizeConfig(row.config) };
+  // A stored version that breaks today's limits must never stop the scheduler: clamp it instead.
+  return { version: row.version, config: normalizeConfig(row.config, { clamp: true }) };
 }
 
 export async function kvGet<T>(k: string): Promise<T | null> {

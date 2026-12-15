@@ -16,5 +16,10 @@ jobs:
           TICK_URL: ${{ secrets.TICK_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          if [ -z "$TICK_URL" ]; then echo "TICK_URL secret not set"; exit 0; fi
-          curl -sS -m 320 -H "Authorization: Bearer $CRON_SECRET" "$TICK_URL" | head -c 2000
+          set -o pipefail
+          if [ -z "$TICK_URL" ]; then echo "TICK_URL secret not set"; exit 1; fi
+          # --fail turns 401/5xx into a failed job (GitHub then emails the repo owner).
+          body=$(curl -sS --fail -m 320 -H "Authorization: Bearer $CRON_SECRET" "$TICK_URL")
+          echo "$body" | head -c 2000; echo
+          # A run that recorded errors also fails the job, as a second alarm next to the alert email.
+          echo "$body" | grep -q '"ok":true' || { echo "tick reported errors"; exit 1; }

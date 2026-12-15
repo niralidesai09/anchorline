@@ -4,6 +4,13 @@ import { Nav, Change, ValueChart, Stat, NotConnected, Scoreboard, usd, signed, p
 
 export const dynamic = "force-dynamic";
 
+/** Addresses of the investment head and the bot stay readable; anyone else's address found inside email text is partly hidden. */
+const KEEP = new Set([process.env.KARTHIK_EMAIL || "squad_1@pg27.mesaschool.co", process.env.GMAIL_USER || ""].map((s) => s.toLowerCase()));
+function maskEmails(text: string): string {
+  return text.replace(/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, (m, user: string, dom: string) =>
+    KEEP.has(m.toLowerCase()) || /^(no-?reply|noreply|mailer-daemon)/i.test(user) ? m : `${user.slice(0, 2)}•••@${dom}`);
+}
+
 export default async function Karthik() {
   const role = await requireView("karthik");
   let data;
@@ -120,7 +127,7 @@ export default async function Karthik() {
         {emails.length === 0 ? <p className="muted">No emails yet. Only an authenticated message from the investment head can change rules; everything else is logged and ignored.</p> : null}
         <table><tbody>
           {emails.map((m, i) => (
-            <tr key={i}><td>{m.authenticated ? "✔ Verified" : "✖ Not verified"}</td><td><b>{m.subject}</b><div className="muted">{m.from_addr} · {when(m.received_at)} · {m.classification}</div><div>{m.action_taken}</div></td></tr>
+            <tr key={i}><td>{m.authenticated ? "✔ Verified" : "✖ Not verified"}</td><td><b>{maskEmails(m.subject)}</b><div className="muted">{m.from_addr} · {when(m.received_at)} · {m.classification}</div><div>{maskEmails(m.action_taken)}</div></td></tr>
           ))}
         </tbody></table>
       </div>
@@ -130,13 +137,14 @@ export default async function Karthik() {
         <table><thead><tr><th>Day (US)</th><th>AI cost</th><th>Model calls</th></tr></thead><tbody>
           {costs.map((c) => <tr key={c.day}><td>{c.day}</td><td>${Number(c.usd).toFixed(2)}</td><td>{c.calls}</td></tr>)}
         </tbody></table>
+        {costs.length === 0 ? <p className="muted">No AI calls yet. The models only run while the US market is open and fresh news passes the free checks.</p> : null}
         <p className="muted">Hosting, database and news feeds run on free tiers. A daily AI budget cap stops new analysis (not exits) if reached.</p>
       </div>
 
       <h2>Recent runs</h2>
       <div className="card small">
         {status.runs.map((r, i) => (
-          <details key={i}><summary>{when(r.started_at)} · {r.ok ? "ok" : "had errors"}</summary><pre style={{ whiteSpace: "pre-wrap" }}>{r.summary}</pre></details>
+          <details key={i}><summary>{when(r.started_at)} · {r.ok === null ? "running…" : r.ok ? "ok" : "had errors"}</summary><pre style={{ whiteSpace: "pre-wrap" }}>{maskEmails(r.summary || "")}</pre></details>
         ))}
       </div>
       <p className="note">Paper-money pilot on Alpaca. Nothing here is investment advice.</p>

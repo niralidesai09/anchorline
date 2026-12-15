@@ -26,8 +26,20 @@ export async function runTick(opts: { budgetMs?: number; forceReport?: boolean }
         errors.push(`${name}: ${String((e as Error)?.message || e).slice(0, 300)}`);
       }
     };
-    const ms = await marketState();
-    let { config } = await currentConfig();
+    // Broker clock/calendar and the rules must load, or nothing safe can happen this run.
+    // A failure here is still recorded, raises an alert and writes an unhealthy heartbeat.
+    let ms: Awaited<ReturnType<typeof marketState>>;
+    let config: Awaited<ReturnType<typeof currentConfig>>["config"];
+    try {
+      ms = await marketState();
+      config = (await currentConfig()).config;
+    } catch (e) {
+      const msg = `startup: ${String((e as Error)?.message || e).slice(0, 300)}`;
+      await sql()`update runs set finished_at = now(), ok = false, summary = ${"ERROR " + msg}, error = ${msg} where id = ${run.id}`;
+      await setHeartbeat(false, msg).catch(() => {});
+      await alert([msg]);
+      return { ok: false, log, errors: [msg], marketOpen: false, ms: Date.now() - started };
+    }
 
     await step("reconcile", () => reconcile(log));
     await step("exits", () => runExits(ms, config, log));
@@ -43,6 +55,9 @@ export async function runTick(opts: { budgetMs?: number; forceReport?: boolean }
     if (emailConfigured()) await step("report", () => maybeSendReport(ms, log, !!opts.forceReport));
     await step("reconcile2", () => reconcile(log));
 
+    // Problems the steps handled safely (no new buys) still count as failures, so they alert.
+    const DEGRADED = /^(EXIT FAILED|main news feed down|triage failed|debate failed|Daily AI budget|reply not sent)/;
+    for (const l of log) if (DEGRADED.test(l)) errors.push(l.slice(0, 300));
     const ok = errors.length === 0;
     const summary = [...log, ...errors.map((e) => `ERROR ${e}`)].join("\n") || "idle";
     await sql()`update runs set finished_at = now(), ok = ${ok}, summary = ${summary.slice(0, 8000)}, error = ${errors.join("\n") || null} where id = ${run.id}`;

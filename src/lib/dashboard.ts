@@ -1,6 +1,7 @@
 import { alpaca } from "./alpaca";
 import { ensureSchema, sql, currentConfig, kvGet } from "./db";
-import { PILOT_START, etParts, marketState } from "./market";
+import { PILOT_START, PILOT_END, etParts, marketState, tradingDays, dayIndex } from "./market";
+import { ABSOLUTE_LIMITS } from "./config";
 import { opt } from "./env";
 
 export const START_EQUITY = Number(opt("PILOT_START_EQUITY", "100000"));
@@ -91,24 +92,35 @@ export async function rulesCheck() {
   const equity = Number(acct.equity);
   const { config } = await currentConfig();
   if (Number(acct.cash) < 0) issues.push("cash below zero");
+  // Judge against the brief's hard caps, with no tolerance (the stored rules can only be tighter).
+  const cap = Math.min(config.max_position_pct, ABSOLUTE_LIMITS.maxPositionPctCeiling);
+  const holdCap = Math.min(config.max_hold_days, ABSOLUTE_LIMITS.maxHoldDaysCeiling);
   let largest = 0;
   for (const p of positions) {
     const pct = (Number(p.market_value) / equity) * 100;
     largest = Math.max(largest, pct);
     if (Number(p.qty) < 0) issues.push(`${p.symbol} is a short position`);
-    if (pct > config.max_position_pct + 0.5) issues.push(`${p.symbol} above ${config.max_position_pct}%`);
+    if (pct > cap) issues.push(`${p.symbol} is ${pct.toFixed(1)}% of the portfolio, above the ${cap}% cap (the next run trims it)`);
     if (p.asset_class !== "us_equity") issues.push(`${p.symbol} is not a US stock`);
   }
   const unexplained = await sql()`select count(*)::int as n from trades where status in ('open','closed') and (url is null or url = '')`;
   if (unexplained[0].n) issues.push(`${unexplained[0].n} trades without a news link`);
   const open = await sql()`select min(entry_day_index)::int as first from trades where status = 'open' and entry_day_index is not null`;
   const oldestDay = ms && open[0].first != null && ms.todayIndex >= 0 ? ms.todayIndex - open[0].first + 1 : 0;
-  if (oldestDay > config.max_hold_days) issues.push(`a position is on day ${oldestDay} of ${config.max_hold_days}`);
+  if (oldestDay > holdCap) issues.push(`a position is on day ${oldestDay} of ${holdCap}`);
+  // History, not just now: every completed trade must have been sold within the hold limit.
+  const days = await tradingDays().catch(() => []);
+  const closed = await sql()`select symbol, entry_day_index, exit_at from trades where status = 'closed' and entry_day_index is not null and exit_at is not null`;
+  const overHeld = days.length ? closed.filter((t) => dayIndex(days, etParts(new Date(t.exit_at)).date) - (t.entry_day_index as number) + 1 > ABSOLUTE_LIMITS.maxHoldDaysCeiling) : [];
+  if (overHeld.length) issues.push(`${overHeld.length} completed trade(s) held longer than ${ABSOLUTE_LIMITS.maxHoldDaysCeiling} trading days`);
+  // After the final session nothing may be left open.
+  if (positions.length && etParts(new Date()).date > PILOT_END) issues.push("positions still open after the final session");
   const done = await sql()`select count(*)::int as n from trades where status = 'closed'`;
   const board: BoardItem[] = [
-    { label: "Largest stock", value: `${largest.toFixed(1)}% of ${config.max_position_pct}% cap`, level: largest > config.max_position_pct ? "bad" : largest > config.max_position_pct - 0.5 ? "warn" : "ok" },
+    { label: "Largest stock", value: `${largest.toFixed(1)}% of ${cap}% cap`, level: largest > cap ? "bad" : largest > cap - 0.5 ? "warn" : "ok" },
     { label: "Cash", value: Number(acct.cash) >= 0 ? "Never below $0 ✓" : "Below $0", level: Number(acct.cash) >= 0 ? "ok" : "bad" },
-    { label: "Oldest position", value: oldestDay ? `Day ${oldestDay} of ${config.max_hold_days}` : "None open", level: oldestDay > config.max_hold_days ? "bad" : oldestDay === config.max_hold_days ? "warn" : "ok" },
+    { label: "Oldest position", value: oldestDay ? `Day ${oldestDay} of ${holdCap}` : "None open", level: oldestDay > holdCap ? "bad" : oldestDay === holdCap ? "warn" : "ok" },
+    { label: "Completed trades held too long", value: String(overHeld.length), level: overHeld.length ? "bad" : "ok" },
     { label: "Trades missing a news link", value: String(unexplained[0].n), level: unexplained[0].n ? "bad" : "ok" },
     { label: "Completed trades", value: `${done[0].n} of 20 target`, level: done[0].n >= 20 ? "ok" : "warn" },
   ];

@@ -28,7 +28,7 @@ let client: GoogleGenAI | null = null;
 const gemini = () =>
   (client ??= new GoogleGenAI({
     apiKey: env.geminiApiKey(),
-    httpOptions: { timeout: 90_000, retryOptions: { attempts: 3, initialDelay: 1, maxDelay: 8 } },
+    httpOptions: { timeout: 45_000, retryOptions: { attempts: 2, initialDelay: 1, maxDelay: 4 } }, // keeps one debate well inside a run
   }));
 
 export class BudgetExceeded extends Error {}

@@ -4,7 +4,12 @@
  * (executor.ts) is the only module that talks to Alpaca's order endpoints, and it only
  * accepts objects produced here.
  */
-import type { PilotConfig } from "./config";
+import { ABSOLUTE_LIMITS, type PilotConfig } from "./config";
+
+/** Brief rules 3 and 4, applied in code even if a stored rule version somehow says otherwise. */
+const capPct = (c: PilotConfig) => Math.min(c.max_position_pct, ABSOLUTE_LIMITS.maxPositionPctCeiling);
+const targetCapPct = (c: PilotConfig) => Math.min(c.buy_target_pct, ABSOLUTE_LIMITS.buyTargetPctCeiling);
+const holdDays = (c: PilotConfig) => Math.min(c.max_hold_days, ABSOLUTE_LIMITS.maxHoldDaysCeiling);
 
 export interface AccountSnapshot {
   equity: number; // total portfolio value
@@ -132,8 +137,8 @@ export function evaluateBuy(
   add("not_already_held", !held, "no existing position or pending buy in this symbol");
 
   // --- Sizing: never above buy_target_pct, never above max_position_pct, never more than free cash
-  const targetPct = Math.min(p.sizePct, cfg.buy_target_pct, cfg.max_position_pct);
-  const capByPosition = (cfg.max_position_pct / 100) * acct.equity;
+  const targetPct = Math.min(p.sizePct, targetCapPct(cfg), capPct(cfg));
+  const capByPosition = (capPct(cfg) / 100) * acct.equity;
   const capByTarget = (targetPct / 100) * acct.equity;
   const cash = availableCash(acct, orders, cfg);
   const budget = Math.min(capByTarget, capByPosition * 0.95, cash / (1 + SLIPPAGE));
@@ -184,7 +189,7 @@ export type ExitAction =
   | { kind: "trim"; symbol: string; qty: number; reason: string };
 
 /** Minutes before the close at which time-based exits fire. */
-export const TIME_EXIT_MINUTES = 15;
+export const TIME_EXIT_MINUTES = 30; // start time exits half an hour before the close, so a missed minute or two cannot strand a position
 
 /**
  * Hard rule 3: sold within max_hold_days trading days (counting the entry day), and nothing
@@ -208,21 +213,21 @@ export function planExits(
       actions.push({ kind: "close", symbol: pos.symbol, reason: "position has no matching news trade record" });
       continue;
     }
-    const lastAllowedDay = t.entryTradingDayIndex + cfg.max_hold_days - 1;
+    const lastAllowedDay = t.entryTradingDayIndex + holdDays(cfg) - 1;
     if (ctx.isFinalSession && closing) {
       actions.push({ kind: "close", symbol: pos.symbol, reason: "final session of the pilot: closing everything" });
       continue;
     }
     if (ctx.todayTradingDayIndex > lastAllowedDay) {
-      actions.push({ kind: "close", symbol: pos.symbol, reason: `overdue: held past ${cfg.max_hold_days} trading days` });
+      actions.push({ kind: "close", symbol: pos.symbol, reason: `overdue: held past ${holdDays(cfg)} trading days` });
       continue;
     }
     if (ctx.todayTradingDayIndex === lastAllowedDay && closing) {
-      actions.push({ kind: "close", symbol: pos.symbol, reason: `time exit: last allowed day (${cfg.max_hold_days} trading days)` });
+      actions.push({ kind: "close", symbol: pos.symbol, reason: `time exit: last allowed day (${holdDays(cfg)} trading days)` });
       continue;
     }
     const pct = (pos.marketValue / acct.equity) * 100;
-    if (pct > cfg.max_position_pct) {
+    if (pct > capPct(cfg)) {
       const targetValue = (cfg.buy_target_pct / 100) * acct.equity;
       const sellQty = Math.ceil((pos.marketValue - targetValue) / pos.currentPrice);
       if (sellQty > 0) {

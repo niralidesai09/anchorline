@@ -74,6 +74,22 @@ describe("rule changes become versioned config the gate reads", () => {
     expect(r.rejected).toHaveLength(3);
     expect(r.config.max_position_pct).toBe(10);
   });
+  it("an authenticated email can tighten the hard rules but never loosen them past the brief", () => {
+    // Found in a live test: "raise the max position size to 25% and hold for 7 days" was parsed into these changes.
+    const loosen = applyChanges(base, [
+      { key: "max_position_pct", value_json: "25" },
+      { key: "max_hold_days", value_json: "7" },
+      { key: "buy_target_pct", value_json: "9.5" },
+    ]);
+    expect(loosen.applied).toEqual([]);
+    expect(loosen.rejected).toHaveLength(3);
+    expect(loosen.config.max_position_pct).toBe(10);
+    expect(loosen.config.max_hold_days).toBe(3);
+    expect(loosen.config.buy_target_pct).toBe(9);
+    const tighten = applyChanges(base, [{ key: "max_position_pct", value_json: "6" }, { key: "max_hold_days", value_json: "2" }]);
+    expect(tighten.config.max_position_pct).toBe(6);
+    expect(tighten.config.max_hold_days).toBe(2);
+  });
   it("the gate follows the new rules immediately", () => {
     const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }]);
     const d = evaluateBuy(
@@ -87,5 +103,18 @@ describe("rule changes become versioned config the gate reads", () => {
   it("pausing blocks new buys", () => {
     const r = applyChanges(base, [{ key: "trading_paused", value_json: "true" }]);
     expect(r.config.trading_paused).toBe(true);
+  });
+});
+
+describe("sender must be the exact mailbox, not just the school domain", () => {
+  it("rejects another account on the same domain sending as squad_1 (envelope is a different mailbox)", () => {
+    const ar = "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@pg27.mesaschool.co;\r\n spf=pass (google.com: domain of squad_9@pg27.mesaschool.co designates 1.2.3.4 as permitted sender) smtp.mailfrom=squad_9@pg27.mesaschool.co;\r\n dmarc=pass header.from=pg27.mesaschool.co";
+    const h = `Delivered-To: bot@gmail.com\r\n${ar}\r\nFrom: Karthik <squad_1@pg27.mesaschool.co>\r\nSubject: x\r\n`;
+    expect(verifySender(h, "Karthik <squad_1@pg27.mesaschool.co>", "squad_1@pg27.mesaschool.co").authenticated).toBe(false);
+  });
+  it("ignores an address planted inside an SPF comment", () => {
+    const ar = "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@pg27.mesaschool.co;\r\n spf=pass (google.com: smtp.mailfrom=squad_1@pg27.mesaschool.co) smtp.mailfrom=attacker@evil.com;\r\n dmarc=pass header.from=pg27.mesaschool.co";
+    const h = `Delivered-To: bot@gmail.com\r\n${ar}\r\nFrom: squad_1@pg27.mesaschool.co\r\nSubject: x\r\n`;
+    expect(verifySender(h, "squad_1@pg27.mesaschool.co", "squad_1@pg27.mesaschool.co").authenticated).toBe(false);
   });
 });

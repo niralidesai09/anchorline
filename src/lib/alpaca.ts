@@ -19,6 +19,7 @@ async function call<T>(base: string, path: string, init: RequestInit = {}, retri
         ...(init.headers || {}),
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(20_000), // a hung broker call must not eat the whole run
     });
     if (res.ok) {
       const text = await res.text();

@@ -7,9 +7,9 @@ import { z } from "zod";
  * no shorting, no options/crypto, cash never negative.
  */
 export const PilotConfigSchema = z.object({
-  max_position_pct: z.number().min(0.5).max(25), // hard cap per stock, % of portfolio
-  buy_target_pct: z.number().min(0.25).max(25), // size we aim for (leaves room for drift)
-  max_hold_days: z.number().int().min(1).max(10), // trading days, counting the entry day
+  max_position_pct: z.number().min(0.5).max(10), // hard cap per stock, % of portfolio. Email can tighten it, never raise it past 10 (brief rule 4)
+  buy_target_pct: z.number().min(0.25).max(9), // size we aim for (leaves room for drift); never above 9 (brief rule 4)
+  max_hold_days: z.number().int().min(1).max(3), // trading days, counting the entry day; never above 3 (brief rule 3)
   cash_reserve_pct: z.number().min(0).max(50), // cash we never spend
   max_sector_pct: z.number().min(1).max(100),
   daily_loss_limit_pct: z.number().min(0.5).max(20), // no new buys after this drop today
@@ -57,21 +57,54 @@ export const DEFAULT_CONFIG: PilotConfig = {
   custom_instructions: [],
 };
 
+/**
+ * One fixed list of sectors, so "tech", "Technology" and "information technology" all count
+ * toward the same sector cap. Anything the model says that is not recognised becomes "unknown",
+ * which is capped like any other sector (fail closed).
+ */
+export const SECTORS = ["technology", "healthcare", "financials", "energy", "industrials", "consumer", "communication", "materials", "utilities", "realestate"] as const;
+const SECTOR_ALIASES: [RegExp, string][] = [
+  [/tech|software|semi|it\b|information|computer|internet|cyber|cloud/, "technology"],
+  [/health|pharma|bio|medic|drug|hospital|life ?science/, "healthcare"],
+  [/financ|bank|insur|fintech|asset|capital market|broker|payment/, "financials"],
+  [/energy|oil|gas|petrol|solar|renewable|coal|uranium/, "energy"],
+  [/industri|aero|defen[cs]e|transport|airline|logistic|machin|manufactur|construct/, "industrials"],
+  [/consum|retail|staple|discretion|food|beverage|apparel|restaurant|auto|leisure|travel|e-?commerce/, "consumer"],
+  [/communic|media|telecom|entertain|social|advertis|gaming/, "communication"],
+  [/material|chemic|metal|mining|steel|paper|gold|lithium/, "materials"],
+  [/utilit|power|electric|water/, "utilities"],
+  [/real ?estate|reit|propert|housing/, "realestate"],
+];
+export function normalizeSector(raw: string | null | undefined): string {
+  const s = (raw || "").toLowerCase().trim();
+  if ((SECTORS as readonly string[]).includes(s)) return s;
+  for (const [re, name] of SECTOR_ALIASES) if (re.test(s)) return name;
+  return "unknown";
+}
+
 /** Things no email, no news text and no model output can change. */
 export const ABSOLUTE_LIMITS = {
   paperOnly: true,
   allowMargin: false,
   allowShorting: false,
   allowOptionsOrCrypto: false,
-  maxPositionPctCeiling: 25,
+  maxPositionPctCeiling: 10,
+  buyTargetPctCeiling: 9,
+  maxHoldDaysCeiling: 3,
 } as const;
 
-export function normalizeConfig(raw: unknown): PilotConfig {
-  const merged = { ...DEFAULT_CONFIG, ...(raw as object) };
+export function normalizeConfig(raw: unknown, opts: { clamp?: boolean } = {}): PilotConfig {
+  const merged: Record<string, unknown> = { ...DEFAULT_CONFIG, ...(raw as object) };
+  if (opts.clamp) {
+    // Used when reading stored versions: pull any value back inside the current limits rather than fail.
+    for (const [k, field] of Object.entries(PilotConfigSchema.shape)) {
+      if (!field.safeParse(merged[k]).success) merged[k] = (DEFAULT_CONFIG as Record<string, unknown>)[k];
+    }
+  }
   const parsed = PilotConfigSchema.parse(merged);
   parsed.banned_symbols = parsed.banned_symbols.map((s) => s.toUpperCase());
   parsed.allowed_symbols = parsed.allowed_symbols.map((s) => s.toUpperCase());
-  parsed.excluded_sectors = parsed.excluded_sectors.map((s) => s.toLowerCase());
+  parsed.excluded_sectors = parsed.excluded_sectors.map((s) => normalizeSector(s));
   // The buy target can never exceed the cap.
   if (parsed.buy_target_pct > parsed.max_position_pct) parsed.buy_target_pct = parsed.max_position_pct * 0.9;
   return parsed;

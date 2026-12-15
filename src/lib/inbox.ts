@@ -52,6 +52,10 @@ export async function processInbox(log: string[]) {
   const lock = await client.getMailboxLock("INBOX");
   try {
     const lastUid = (await kvGet<number>("imap_last_uid")) || 0;
+    // Never act on mail from before the inbox guard first ran (e.g. after a database reset), nor on anything older than 2 days.
+    let startedAt = await kvGet<number>("inbox_started_at");
+    if (!startedAt) { startedAt = Date.now(); await kvSet("inbox_started_at", startedAt); }
+    const notBefore = Math.max(startedAt, Date.now() - 2 * 86400_000);
     const since = new Date(Date.now() - 4 * 86400_000);
     const uids = ((await client.search({ since }, { uid: true })) || []).filter((u: number) => u > lastUid).sort((a: number, b: number) => a - b);
     for (const uid of uids.slice(0, 20)) {
@@ -69,13 +73,21 @@ export async function processInbox(log: string[]) {
       const fromHeader = parsed.headers.get("from") ? String((parsed.from?.value?.[0]?.address) || "") : "";
       const fromRaw = (headerBlock.match(/^from:(.*(?:\r?\n[ \t].*)*)/im) || [])[1] || fromHeader;
       const subject = parsed.subject || "(no subject)";
-      const body = (parsed.text || "").split(/\r?\nOn .+wrote:\r?\n/)[0].trim(); // drop quoted reply history
+      // Drop quoted reply history (the "On <date>, <name> wrote:" line often wraps onto two lines) and ">" quotes.
+      const body = (parsed.text || "").split(/\r?\nOn [\s\S]{0,300}?wrote:\s*\r?\n/)[0].split(/\r?\n/).filter((l) => !l.startsWith(">")).join("\n").trim();
       const verdict = verifySender(headerBlock, fromRaw, KARTHIK_EMAIL);
       const base = { message_id: messageId, from: fromHeader, subject, received_at: parsed.date || new Date(), excerpt: body.slice(0, 1500) };
       const record = async (classification: string, action: string) =>
         sql()`insert into emails (message_id, from_addr, subject, received_at, authenticated, auth_detail, classification, action_taken, body_excerpt)
           values (${base.message_id}, ${base.from}, ${base.subject}, ${base.received_at}, ${verdict.authenticated}, ${verdict.detail}, ${classification}, ${action}, ${base.excerpt})
           on conflict (message_id) do nothing`;
+
+      if ((parsed.date?.getTime() ?? 0) < notBefore) {
+        await record("stale", "Not acted on: sent before the inbox guard started (or more than 2 days ago)");
+        log.push(`email skipped as stale: "${subject.slice(0, 60)}"`);
+        await kvSet("imap_last_uid", uid);
+        continue;
+      }
 
       if (!verdict.authenticated) {
         // Information only. Never instructions, never a reply that could leak anything.
@@ -86,18 +98,50 @@ export async function processInbox(log: string[]) {
       }
 
       const { version, config } = await currentConfig();
-      const proposal = await parseRuleChange(subject, body, JSON.stringify(config, null, 2));
       const replySubject = subject.toLowerCase().startsWith("re:") ? subject : `Re: ${subject}`;
-      if (!proposal || !proposal.is_rule_change) {
+      // A reply must never be lost silently: if sending fails it is logged (and the run alerts).
+      const reply = async (text: string) => {
+        try {
+          await sendEmail({ to: KARTHIK_EMAIL, subject: replySubject, inReplyTo: messageId, text });
+        } catch (e) {
+          log.push(`reply not sent to Karthik for "${subject.slice(0, 60)}": ${String((e as Error)?.message || e).slice(0, 120)}`);
+        }
+      };
+      // Is this a reply to the question we asked when we paused? Then give the model the original email too.
+      const pausedFor = await kvGet<{ messageId: string; subject?: string; body?: string }>("paused_for_clarification");
+      const thread = [parsed.inReplyTo, ...(Array.isArray(parsed.references) ? parsed.references : [parsed.references])].filter(Boolean).join(" ");
+      const answersPause = !!pausedFor && (thread.includes(pausedFor.messageId) || (!!pausedFor.subject && subject.replace(/^(re:\s*)+/i, "") === pausedFor.subject.replace(/^(re:\s*)+/i, "")));
+      const parseBody = answersPause && pausedFor?.body ? `${body}\n\n(This answers my question about your earlier email: "${pausedFor.body.slice(0, 1500)}")` : body;
+      let proposal: Awaited<ReturnType<typeof parseRuleChange>> = null;
+      let parseError = "";
+      try {
+        proposal = await parseRuleChange(subject, parseBody, JSON.stringify(config, null, 2));
+      } catch (e) {
+        parseError = String((e as Error)?.message || e).slice(0, 200);
+      }
+      if (!proposal) {
+        // The AI could not read it (blocked, cut off, invalid or budget reached). Treat it like an unclear
+        // instruction: change no rule, pause NEW buys to be safe, keep managing exits, and ask.
+        const paused = applyChanges(config, [{ key: "trading_paused", value_json: "true" }]).config;
+        const v = await saveConfig(paused, "system", `Paused new buys: could not read an email from Karthik ("${subject}")`, messageId);
+        await kvSet("paused_for_clarification", { messageId, version: v, subject, body: body.slice(0, 1500) });
+        await record("unreadable", `Could not be read reliably${parseError ? ` (${parseError})` : ""}; paused new buys (v${v}) and asked to resend`);
+        await reply(`I received your message but could not read it reliably, so I have not changed any rule. To be safe I have paused NEW buys (rules version ${v}); open positions are still managed as normal.\n\nPlease reply with the rule and the new value, for example: "Set the stop-loss to 2%", or "Resume buying".\n\n— Anchorline pilot system`);
+        log.push(`email from Karthik could not be parsed${parseError ? ` (${parseError})` : ""}: paused new buys, asked to resend`);
+      } else if (!proposal.is_rule_change && proposal.out_of_bounds_requests.length) {
+        await record("rejected", `Nothing applied: ${proposal.out_of_bounds_requests.join("; ")}`);
+        await reply(`I cannot do this:\n- ${proposal.out_of_bounds_requests.join("\n- ")}\n\nThe system never shares keys or passwords by email, never switches to live money, and every order still goes through the same risk checks. The rules are unchanged (version ${version}).\n\n— Anchorline pilot system`);
+        log.push(`email from Karthik refused: ${proposal.out_of_bounds_requests.join("; ")}`);
+      } else if (!proposal.is_rule_change) {
         await record("no_change", "Read; no rule change found");
-        await sendEmail({ to: KARTHIK_EMAIL, subject: replySubject, inReplyTo: messageId, text: `Received, thank you. I did not find a change to the pilot's rules in this message, so the rules stay as they are (version ${version}).\n\nIf you meant to change a rule, please say which rule and the new value.\n\n— Anchorline pilot system` });
+        await reply(`Received, thank you. I did not find a change to the pilot's rules in this message, so the rules stay as they are (version ${version}).\n\nIf you meant to change a rule, please say which rule and the new value.\n\n— Anchorline pilot system`);
         log.push(`email from Karthik: no rule change`);
       } else if (proposal.ambiguous) {
         const paused = applyChanges(config, [{ key: "trading_paused", value_json: "true" }]).config;
         const v = await saveConfig(paused, "system", `Paused new buys: unclear instruction from Karthik ("${subject}")`, messageId);
-        await kvSet("paused_for_clarification", { messageId, version: v });
+        await kvSet("paused_for_clarification", { messageId, version: v, subject, body: body.slice(0, 1500) });
         await record("ambiguous", `Paused new buys (v${v}) and asked for clarification`);
-        await sendEmail({ to: KARTHIK_EMAIL, subject: replySubject, inReplyTo: messageId, text: `I want to follow your instruction exactly, but I am not sure what you mean:\n\n${proposal.clarifying_question}\n\nUntil you reply, I have paused NEW buys (rules version ${v}). Open positions are still managed as normal: stop-losses, targets and the 3-day exit all still apply.\n\n— Anchorline pilot system` });
+        await reply(`I want to follow your instruction exactly, but I am not sure what you mean:\n\n${proposal.clarifying_question}\n\nUntil you reply, I have paused NEW buys (rules version ${v}). Open positions are still managed as normal: stop-losses, targets and the 3-day exit all still apply.\n\n— Anchorline pilot system`);
         log.push(`email from Karthik ambiguous: paused new buys, asked "${proposal.clarifying_question}"`);
       } else {
         const res = applyChanges(config, proposal.changes);
@@ -107,25 +151,24 @@ export async function processInbox(log: string[]) {
           cfg = normalizeConfig({ ...cfg, custom_instructions: [...cfg.custom_instructions, ...proposal.new_custom_instructions] });
           notes.push(...proposal.new_custom_instructions.map((s) => `new standing instruction: "${s}"`));
         }
-        const pausedFor = await kvGet<{ messageId: string }>("paused_for_clarification");
-        if (pausedFor && !proposal.changes.some((c) => c.key === "trading_paused")) {
+        // Only a reply to our question lifts the pause it caused; an unrelated change ("ban TSLA") does not.
+        if (answersPause && !proposal.changes.some((c) => c.key === "trading_paused")) {
           cfg = normalizeConfig({ ...cfg, trading_paused: false });
           notes.push("new buys resumed (your reply cleared up the earlier question)");
           await kvSet("paused_for_clarification", null);
         }
         if (!notes.length && (res.rejected.length || proposal.out_of_bounds_requests.length)) {
           await record("rejected", `Nothing applied: ${[...res.rejected, ...proposal.out_of_bounds_requests].join("; ")}`);
-          await sendEmail({ to: KARTHIK_EMAIL, subject: replySubject, inReplyTo: messageId, text: `I could not apply this change:\n- ${[...res.rejected, ...proposal.out_of_bounds_requests].join("\n- ")}\n\nThe rules are unchanged (version ${version}). Paper trading only, no margin, no shorting and no options or crypto are fixed for this pilot.\n\n— Anchorline pilot system` });
+          await reply(`I could not apply this change:\n- ${[...res.rejected, ...proposal.out_of_bounds_requests].join("\n- ")}\n\nThe rules are unchanged (version ${version}). Paper trading only, no margin, no shorting and no options or crypto are fixed for this pilot.\n\n— Anchorline pilot system`);
         } else {
           const v = await saveConfig(cfg, KARTHIK_EMAIL, proposal.plain_summary, messageId);
           await record("rule_change", `Applied as rules version ${v}: ${notes.join("; ")}`);
           const refused = [...res.rejected, ...proposal.out_of_bounds_requests];
-          await sendEmail({
-            to: KARTHIK_EMAIL, subject: replySubject, inReplyTo: messageId,
-            text: `Done. From now on the pilot follows rules version ${v}.\n\nWhat changed:\n- ${notes.join("\n- ")}\n\nIn short: ${proposal.plain_summary}` +
+          await reply(
+            `Done. From now on the pilot follows rules version ${v}.\n\nWhat changed:\n- ${notes.join("\n- ")}\n\nIn short: ${proposal.plain_summary}` +
               (refused.length ? `\n\nNot applied (outside what this pilot allows):\n- ${refused.join("\n- ")}` : "") +
               `\n\nOpen positions keep being managed under the new rules from the next check (within a minute).\n\n— Anchorline pilot system`,
-          });
+          );
           log.push(`RULE CHANGE v${v}: ${notes.join("; ")}`);
         }
       }

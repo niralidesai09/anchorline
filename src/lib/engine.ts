@@ -7,7 +7,7 @@ import { triage, debate, BudgetExceeded } from "./llm";
 import { evaluateBuy, planExits, type AccountSnapshot, type OpenOrderSnapshot, type PositionSnapshot, type BuyProposal } from "./riskGate";
 import { placeBuy, executeExit } from "./executor";
 import { getTrust, learnFromTrade, sizeFor, MIN_TRUST_TO_TRADE } from "./learn";
-import type { PilotConfig } from "./config";
+import { normalizeSector, type PilotConfig } from "./config";
 
 const num = (s: string | null | undefined) => (s == null ? 0 : Number(s));
 
@@ -17,7 +17,7 @@ export async function brokerState() {
   const sectors = await sql()`select symbol, sector from trades where status in ('open','submitted')`;
   const sectorOf = new Map(sectors.map((r) => [r.symbol as string, r.sector as string | null]));
   const pos: PositionSnapshot[] = positions.map((p: AlpacaPosition) => ({
-    symbol: p.symbol, qty: num(p.qty), marketValue: num(p.market_value), currentPrice: num(p.current_price), sector: sectorOf.get(p.symbol) ?? null,
+    symbol: p.symbol, qty: num(p.qty), marketValue: num(p.market_value), currentPrice: num(p.current_price), sector: normalizeSector(sectorOf.get(p.symbol)),
   }));
   const orders: OpenOrderSnapshot[] = [];
   for (const o of open) {
@@ -202,7 +202,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     const trust = await getTrust(c.source_key);
     const b = await brokerState();
     const base: BuyProposal = {
-      eventId: c.id, symbol: sym, price, sector: c.score?.sector || null, newsUrl: c.url,
+      eventId: c.id, symbol: sym, price, sector: normalizeSector(c.score?.sector), newsUrl: c.url,
       // Pre-market news counts from the open: the regular session had no chance to react yet.
       newsPublishedAt: ms.openAt && published < ms.openAt ? ms.openAt.toISOString() : published.toISOString(),
       confidence: 1, sizePct: sizeFor(cfg.buy_target_pct, trust, 1), assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,

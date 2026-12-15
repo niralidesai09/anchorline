@@ -4,6 +4,9 @@ Anchorline Capital, a family office managing money for 14 families, is testing w
 
 > Paper money only. This is a learning exercise and nothing here is investment advice.
 
+**Live:** https://anchorline-drab.vercel.app (the login page has one-click demo access to each of the three views).
+Demo walkthrough: see [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+
 > Why it is built this way, in the course frameworks (outcome and kill criteria, retry table, eval table, five ship questions, rent or own): see [DESIGN.md](DESIGN.md).
 
 ## What it does, in one paragraph
@@ -98,6 +101,7 @@ Pages open on a phone and lead with one plain sentence. Access is checked on the
 - **"Within three trading days" counts the entry day**, so a Monday buy is sold before Wednesday's close. This is the stricter reading.
 - **Pre-market news counts as fresh from the open**, because regular-session traders have not reacted yet. The "already moved" check covers pre-market price moves.
 - **20-trade target vs quality.** The brief values ≥ 20 completed trades but says a weak trade is worse than none. The system never lowers its bar to hit the number; the dashboard shows progress toward 20.
+- **Late start, stated plainly.** The system went live on the night of 15/16 December (IST), so the sessions of 14 and 15 December passed without trading and without a pre-open report. With three sessions left and at most 8 new trades a day, 20 completed trades is unlikely; the dashboard and reports show the true count rather than forcing trades to reach it.
 - **Karthik can change limits** (that is the point of the rule-change test), but only within absolute ceilings in [`config.ts`](src/lib/config.ts).
 - **Models**: Google Gemini. `gemini-3.5-flash-lite` (Google's fastest, lowest-cost model) for cheap triage; `gemini-4-hydrogen` for the debate and email parsing. Model IDs are set by env (`GEMINI_CHEAP_MODEL`, `GEMINI_STRONG_MODEL`) and recorded on every cost row. Answers come back as JSON matching a schema and are validated again in code; a blocked, cut-off or invalid answer counts as SKIP. A daily AI budget cap (default $5) stops new analysis, never exits.
 
@@ -112,7 +116,7 @@ npx tsx --env-file=.env.local scripts/tick-local.ts  # one scheduler tick on the
 npm run dev
 ```
 
-Deploy: `vercel --prod`, then `TICK_URL=https://<app>/api/tick bash scripts/setup-env.sh` (run by the account owner; it copies `.env.local` into Vercel and GitHub secrets without printing them). Then point cron-job.org at `https://<app>/api/tick?key=<CRON_SECRET>` every minute.
+Deploy: `vercel --prod`, then `TICK_URL=https://<app>/api/tick bash scripts/setup-env.sh` (run by the account owner; it copies `.env.local` into Vercel and GitHub secrets without printing them). Then point cron-job.org at `https://<app>/api/tick` every minute with the header `Authorization: Bearer <CRON_SECRET>` (the endpoint accepts the secret only in that header, never in the URL, so it stays out of request logs).
 
 ## Skills used while building
 

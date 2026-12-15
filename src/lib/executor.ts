@@ -62,6 +62,13 @@ export async function placeBuy(p: BuyProposal, d: BuyDecision, meta: TradeMeta):
     return { placed: true, note: `order ${order.id} for ${d.qty} ${p.symbol}` };
   } catch (e) {
     const msg = e instanceof AlpacaError ? e.message : String(e);
+    // A retried submit can fail even though the first attempt reached the broker. Ask the broker
+    // before calling it failed, so a real position is never treated as unexplained and sold.
+    const landed = await alpaca.orderByClientId(cid).catch(() => null);
+    if (landed) {
+      await sql()`update trades set status = 'submitted', alpaca_order_id = ${landed.id} where id = ${cid}`;
+      return { placed: true, note: `order ${landed.id} for ${d.qty} ${p.symbol} (confirmed after a retry error)` };
+    }
     await sql()`update trades set status = 'failed', exit_reason = ${msg.slice(0, 500)} where id = ${cid}`;
     return { placed: false, note: msg };
   }
