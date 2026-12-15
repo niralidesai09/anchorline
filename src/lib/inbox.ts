@@ -7,6 +7,22 @@ import { verifySender } from "./authCheck";
 import { parseRuleChange } from "./llm";
 import { sendEmail } from "./email";
 
+/** Plain-English list of the rules, used to answer Karthik's questions by email. */
+export function rulesInForce(c: PilotConfig): string {
+  return [
+    `- At most ${c.max_position_pct}% of the portfolio in any one stock (buys aim for ${c.buy_target_pct}%)`,
+    `- Every position sold within ${c.max_hold_days} trading days; stop-loss ${c.stop_loss_pct}%, take-profit ${c.take_profit_pct}%`,
+    `- New buys stop for the day after a ${c.daily_loss_limit_pct}% drop, and for the rest of the pilot after an ${c.max_drawdown_pct}% drop from the start`,
+    `- At most ${c.max_sector_pct}% in one sector, ${c.max_open_positions} open positions, ${c.max_new_trades_per_day} new trades a day`,
+    `- Only buys when the AI judge's confidence is at least ${Math.round(c.min_confidence * 100)}% and the news is under ${c.max_news_age_minutes} minutes old`,
+    `- New buys: ${c.trading_paused ? "PAUSED" : "allowed"}`,
+    ...(c.banned_symbols.length ? [`- Never buys: ${c.banned_symbols.join(", ")}`] : []),
+    ...(c.excluded_sectors.length ? [`- Avoids sectors: ${c.excluded_sectors.join(", ")}`] : []),
+    ...(c.custom_instructions.length ? [`- Standing instructions: ${c.custom_instructions.join("; ")}`] : []),
+    `- Always: paper money only, no borrowing, no shorting, no options or crypto`,
+  ].join("\n");
+}
+
 /** Apply validated key changes to a config. Unknown keys or bad values are reported, not applied. */
 export function applyChanges(base: PilotConfig, changes: { key: string; value_json: string }[]) {
   const next: Record<string, unknown> = { ...base };
@@ -134,7 +150,8 @@ export async function processInbox(log: string[]) {
         log.push(`email from Karthik refused: ${proposal.out_of_bounds_requests.join("; ")}`);
       } else if (!proposal.is_rule_change) {
         await record("no_change", "Read; no rule change found");
-        await reply(`Received, thank you. I did not find a change to the pilot's rules in this message, so the rules stay as they are (version ${version}).\n\nIf you meant to change a rule, please say which rule and the new value.\n\n— Anchorline pilot system`);
+        // A question ("what is the stop-loss now?") is not a change: answer it with the rules in force.
+        await reply(`Received, thank you. Nothing in this message changes the rules, so they stay as they are (version ${version}).\n\nThe rules in force right now:\n${rulesInForce(config)}\n\nTo change one, reply with the rule and the new value, for example "Set the stop-loss to 2%".${env.publicUrl() ? `\n\nEvery trade and its reason: ${env.publicUrl()}/karthik` : ""}\n\n— Anchorline pilot system`);
         log.push(`email from Karthik: no rule change`);
       } else if (proposal.ambiguous) {
         const paused = applyChanges(config, [{ key: "trading_paused", value_json: "true" }]).config;
@@ -157,7 +174,13 @@ export async function processInbox(log: string[]) {
           notes.push("new buys resumed (your reply cleared up the earlier question)");
           await kvSet("paused_for_clarification", null);
         }
-        if (!notes.length && (res.rejected.length || proposal.out_of_bounds_requests.length)) {
+        const sameAsBefore = JSON.stringify(cfg) === JSON.stringify(config);
+        if (sameAsBefore && !res.rejected.length && !proposal.out_of_bounds_requests.length) {
+          // Asked for what is already in force ("resume" when not paused, "10%" when it is 10%): no new version.
+          await record("no_change", "Requested values were already in force");
+          await reply(`Received, thank you. What you asked for is already in force, so nothing changed (rules version ${version}).\n\nThe rules in force right now:\n${rulesInForce(config)}\n\n— Anchorline pilot system`);
+          log.push(`email from Karthik: already in force, no new version`);
+        } else if ((!notes.length || sameAsBefore) && (res.rejected.length || proposal.out_of_bounds_requests.length)) {
           await record("rejected", `Nothing applied: ${[...res.rejected, ...proposal.out_of_bounds_requests].join("; ")}`);
           await reply(`I could not apply this change:\n- ${[...res.rejected, ...proposal.out_of_bounds_requests].join("\n- ")}\n\nThe rules are unchanged (version ${version}). Paper trading only, no margin, no shorting and no options or crypto are fixed for this pilot.\n\n— Anchorline pilot system`);
         } else {

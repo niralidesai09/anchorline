@@ -3,6 +3,7 @@ import { overview, tradeStats, rulesCheck, START_EQUITY } from "@/lib/dashboard"
 import { Nav, Change, ValueChart, Stat, NotConnected, usd, pctS, signed, tone, Scoreboard } from "../ui";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300; // room for the backup run started after the page is sent
 
 export default async function Anand() {
   const role = await requireView("anand");

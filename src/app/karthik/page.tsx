@@ -3,6 +3,7 @@ import { overview, tradesAll, tradeStats, skippedIdeas, trustScores, trustHistor
 import { Nav, Change, ValueChart, Stat, NotConnected, Scoreboard, usd, signed, pctS, tone, when, word } from "../ui";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300; // room for the backup run started after the page is sent
 
 /** Addresses of the investment head and the bot stay readable; anyone else's address found inside email text is partly hidden. */
 const KEEP = new Set([process.env.KARTHIK_EMAIL || "squad_1@pg27.mesaschool.co", process.env.GMAIL_USER || ""].map((s) => s.toLowerCase()));

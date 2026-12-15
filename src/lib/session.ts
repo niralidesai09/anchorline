@@ -1,3 +1,4 @@
+import { tickIfStale } from "./viewTick";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -38,6 +39,7 @@ export async function currentRole(): Promise<Role | null> {
 export async function requireView(view: Role): Promise<Role> {
   const role = await currentRole();
   if (!role || !ACCESS[role].includes(view)) redirect(`/login?need=${view}`);
+  tickIfStale();
   return role;
 }
 

@@ -3,6 +3,7 @@ import { overview, tradeStats, SAMPLE_FAMILY, START_EQUITY } from "@/lib/dashboa
 import { Nav, Change, ValueChart, Stat, NotConnected, usd, signed, word } from "../ui";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300; // room for the backup run started after the page is sent
 
 export default async function Family() {
   const role = await requireView("family");
