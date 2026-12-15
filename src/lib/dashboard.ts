@@ -1,6 +1,6 @@
 import { alpaca } from "./alpaca";
 import { ensureSchema, sql, currentConfig, kvGet } from "./db";
-import { PILOT_START, etParts } from "./market";
+import { PILOT_START, etParts, marketState } from "./market";
 import { opt } from "./env";
 
 export const START_EQUITY = Number(opt("PILOT_START_EQUITY", "100000"));
@@ -81,18 +81,44 @@ export async function systemStatus() {
 }
 
 /** Counts the "Rules respected" badge is based on, checked from broker data, not from our own claims. */
+export interface BoardItem { label: string; value: string; level: "ok" | "warn" | "bad" }
+
 export async function rulesCheck() {
   const issues: string[] = [];
-  const [acct, positions] = await Promise.all([alpaca.account(), alpaca.positions()]);
+  const [acct, positions, ms, cfgRead] = await Promise.all([
+    alpaca.account(), alpaca.positions(), marketState().catch(() => null), alpaca.accountConfig().catch(() => null),
+  ]);
   const equity = Number(acct.equity);
   const { config } = await currentConfig();
   if (Number(acct.cash) < 0) issues.push("cash below zero");
+  let largest = 0;
   for (const p of positions) {
+    const pct = (Number(p.market_value) / equity) * 100;
+    largest = Math.max(largest, pct);
     if (Number(p.qty) < 0) issues.push(`${p.symbol} is a short position`);
-    if ((Number(p.market_value) / equity) * 100 > config.max_position_pct + 0.5) issues.push(`${p.symbol} above ${config.max_position_pct}%`);
+    if (pct > config.max_position_pct + 0.5) issues.push(`${p.symbol} above ${config.max_position_pct}%`);
     if (p.asset_class !== "us_equity") issues.push(`${p.symbol} is not a US stock`);
   }
   const unexplained = await sql()`select count(*)::int as n from trades where status in ('open','closed') and (url is null or url = '')`;
   if (unexplained[0].n) issues.push(`${unexplained[0].n} trades without a news link`);
-  return { ok: issues.length === 0, issues };
+  const open = await sql()`select min(entry_day_index)::int as first from trades where status = 'open' and entry_day_index is not null`;
+  const oldestDay = ms && open[0].first != null && ms.todayIndex >= 0 ? ms.todayIndex - open[0].first + 1 : 0;
+  if (oldestDay > config.max_hold_days) issues.push(`a position is on day ${oldestDay} of ${config.max_hold_days}`);
+  const done = await sql()`select count(*)::int as n from trades where status = 'closed'`;
+  const board: BoardItem[] = [
+    { label: "Largest stock", value: `${largest.toFixed(1)}% of ${config.max_position_pct}% cap`, level: largest > config.max_position_pct ? "bad" : largest > config.max_position_pct - 0.5 ? "warn" : "ok" },
+    { label: "Cash", value: Number(acct.cash) >= 0 ? "Never below $0 ✓" : "Below $0", level: Number(acct.cash) >= 0 ? "ok" : "bad" },
+    { label: "Oldest position", value: oldestDay ? `Day ${oldestDay} of ${config.max_hold_days}` : "None open", level: oldestDay > config.max_hold_days ? "bad" : oldestDay === config.max_hold_days ? "warn" : "ok" },
+    { label: "Trades missing a news link", value: String(unexplained[0].n), level: unexplained[0].n ? "bad" : "ok" },
+    { label: "Completed trades", value: `${done[0].n} of 20 target`, level: done[0].n >= 20 ? "ok" : "warn" },
+  ];
+  if (cfgRead) {
+    const tight = cfgRead.no_shorting && Number(cfgRead.max_margin_multiplier) === 1;
+    board.push({
+      label: "Broker settings",
+      value: tight ? "Borrowing off, shorting off" : `Broker allows ${cfgRead.max_margin_multiplier}× borrowing${cfgRead.no_shorting ? "" : " and shorting"}; the system uses cash only and never shorts`,
+      level: tight ? "ok" : "warn",
+    });
+  }
+  return { ok: issues.length === 0, issues, board };
 }

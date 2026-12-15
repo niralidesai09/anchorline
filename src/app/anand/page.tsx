@@ -1,6 +1,6 @@
 import { requireView } from "@/lib/session";
 import { overview, tradeStats, rulesCheck, START_EQUITY } from "@/lib/dashboard";
-import { Nav, Change, ValueChart, Stat, NotConnected, usd, pctS, signed, tone } from "../ui";
+import { Nav, Change, ValueChart, Stat, NotConnected, usd, pctS, signed, tone, Scoreboard } from "../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +39,8 @@ export default async function Anand() {
           <span className="badge bad">✖ Rule check needs attention: {rules.issues.join("; ")}</span>
         )}
       </div>
+      <Scoreboard items={rules.board} />
+      <p className="note">Why not put everything into the hottest stock? Because one bad call could wipe out the families' savings. These limits make sure no single bet can.</p>
       <h2>Portfolio value</h2>
       <ValueChart series={ov.series} base={START_EQUITY} label="Total portfolio value (paper money)" />
       <p className="note">{stats.closed} completed trades, {stats.wins} profitable. Paper money on Alpaca. Nothing here is investment advice.</p>

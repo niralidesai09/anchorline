@@ -8,7 +8,8 @@ const money = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 const START_VALUE = 100_000;
 
-export async function buildReport(kind: "daily" | "final", sinceIso: string) {
+export async function buildReport(kind: "daily" | "final", sinceIso: string, todayIndex = -1) {
+  const base = env.publicUrl();
   const acct = await alpaca.account();
   const equity = Number(acct.equity);
   const { version, config } = await currentConfig();
@@ -18,6 +19,12 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string) {
   const open = await sql()`select * from trades where status = 'open' order by entry_at`;
   const allClosed = await sql()`select count(*)::int as n, coalesce(sum(pnl),0)::float as pnl, count(*) filter (where pnl > 0)::int as wins from trades where status = 'closed'`;
   const screened = await sql()`select count(*)::int as n from news_events where first_seen_at >= ${since} and symbol is not null`;
+  const funnel = await sql()`select count(*)::int as ingested,
+      count(*) filter (where stage <> 'new')::int as screened,
+      count(*) filter (where debate is not null)::int as debated,
+      count(*) filter (where (debate->'judge'->>'decision') = 'buy')::int as judged_buy,
+      count(*) filter (where stage = 'traded')::int as traded
+    from news_events where first_seen_at >= ${since} and symbol is not null`;
   const skips = await sql()`select symbol, reject_reason from news_events where first_seen_at >= ${since} and stage = 'skipped' and reject_reason like 'judge:%' order by first_seen_at desc limit 3`;
   const rules = await sql()`select version, change_summary, changed_by, created_at from config_versions where created_at >= ${since} and version > 1 order by version`;
   const trust = await sql()`select why from trust_changes where created_at >= ${since} order by id`;
@@ -30,13 +37,15 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string) {
   L.push("");
   if (!bought.length && !sold.length) {
     L.push(`QUIET SESSION: nothing was bought or sold.`);
+    const f = funnel[0];
+    L.push(`Funnel: ${f.ingested} company news items read -> ${f.screened} screened by AI -> ${f.debated} debated -> ${f.judged_buy} judged BUY -> ${f.traded} traded.`);
     L.push(`Why: the system screened ${screened[0].n} news items and none passed every check (fresh, specific, material, not already priced in, within the rules).` +
       (skips.length ? ` Closest calls it turned down: ${skips.map((s) => `${s.symbol} (${String(s.reject_reason).replace(/^judge:\s*/, "").slice(0, 120)})`).join("; ")}.` : ""));
     L.push("");
   }
   if (bought.length) {
     L.push("BOUGHT");
-    for (const t of bought) L.push(`- ${t.symbol}: ${t.qty} shares at $${Number(t.entry_price).toFixed(2)} (${money(t.qty * t.entry_price)}). Why: ${t.reason} News: ${t.headline} — ${t.url}`);
+    for (const t of bought) L.push(`- ${t.symbol}: ${t.qty} shares at $${Number(t.entry_price).toFixed(2)} (${money(t.qty * t.entry_price)}). Why: ${t.reason}${t.evidence_quote ? ` The news said: "${t.evidence_quote}".` : ""} News: ${t.headline} — ${t.url}${base ? ` Full trace: ${base}/trades/${t.id}` : ""}`);
     L.push("");
   }
   if (sold.length) {
@@ -46,7 +55,10 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string) {
   }
   if (open.length) {
     L.push("STILL OPEN");
-    for (const t of open) L.push(`- ${t.symbol}: bought ${String(t.entry_date)} at $${Number(t.entry_price).toFixed(2)}. Plan: ${t.exit_plan}`);
+    for (const t of open) {
+      const day = todayIndex >= 0 && t.entry_day_index != null ? ` (day ${todayIndex - t.entry_day_index + 1} of ${config.max_hold_days})` : "";
+      L.push(`- ${t.symbol}: bought ${String(t.entry_date)} at $${Number(t.entry_price).toFixed(2)}${day}. Plan: ${t.exit_plan}${base ? ` Full trace: ${base}/trades/${t.id}` : ""}`);
+    }
     L.push("");
   }
   if (rules.length) {
@@ -85,11 +97,20 @@ export async function maybeSendReport(ms: MarketState, log: string[], force = fa
   if (!force && !preOpen && !final) return;
   const key = final && !preOpen ? `final-${ms.etDate}` : ms.etDate;
   const reportDate = final && !preOpen ? "2099-01-01" : ms.etDate;
-  const existing = await sql()`select sent_at from reports where report_date = ${reportDate}`;
-  if (existing.length && existing[0].sent_at && !force) return;
+  // Exactly once per date: claim the row first (compare-and-set), then send. A second tick finds the claim and stops.
+  if (!force) {
+    const claimed = await sql()`insert into reports (report_date, subject, body, attempts) values (${reportDate}, 'claimed', '', 1)
+      on conflict (report_date) do update set attempts = reports.attempts + 1
+        where reports.sent_at is null and reports.attempts < 3 and reports.claimed_at < now() - interval '3 minutes'
+      returning report_date`;
+    if (!claimed.length) return;
+  }
   const [last] = await sql()`select sent_at from reports where sent_at is not null order by sent_at desc limit 1`;
   const since = last?.sent_at ? new Date(last.sent_at).toISOString() : new Date(Date.now() - 36 * 3600_000).toISOString();
-  const r = await buildReport(final && !preOpen ? "final" : "daily", since);
+  const r = await buildReport(final && !preOpen ? "final" : "daily", since, ms.todayIndex);
+  // A delivery error (bad login, connection refused) means nothing was sent: the claim stays unsent and a later
+  // tick may retry, at most 3 attempts. Once Gmail accepts it, sent_at is set and it is never sent again.
+  await sql()`update reports set claimed_at = now() where report_date = ${reportDate}`;
   await sendEmail({ to: KARTHIK_EMAIL, subject: r.subject, text: r.text, html: r.html });
   await sql()`insert into reports (report_date, sent_at, subject, body) values (${reportDate}, now(), ${r.subject}, ${r.text})
     on conflict (report_date) do update set sent_at = now(), subject = excluded.subject, body = excluded.body`;

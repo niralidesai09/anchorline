@@ -69,6 +69,8 @@ export interface Snapshot {
 export const alpaca = {
   account: () => trading<AlpacaAccount>("/v2/account"),
   clock: () => trading<AlpacaClock>("/v2/clock"),
+  /** Read-only: the broker-side safety settings (margin multiplier, shorting). */
+  accountConfig: () => trading<{ no_shorting: boolean; max_margin_multiplier: string; suspend_trade: boolean }>("/v2/account/configurations"),
   calendar: (start: string, end: string) => trading<AlpacaCalendarDay[]>(`/v2/calendar?start=${start}&end=${end}`),
   positions: () => trading<AlpacaPosition[]>("/v2/positions"),
   asset: (symbol: string) => trading<AlpacaAsset>(`/v2/assets/${encodeURIComponent(symbol)}`),
@@ -89,7 +91,7 @@ export const alpaca = {
     const out: AlpacaNews[] = [];
     let token: string | undefined;
     for (let page = 0; page < 4; page++) {
-      const q = new URLSearchParams({ start: startIso, limit: String(limit), sort: "desc", include_content: "false" });
+      const q = new URLSearchParams({ start: startIso, limit: String(limit), sort: "desc", include_content: "true" });
       if (token) q.set("page_token", token);
       const r = await data<{ news: AlpacaNews[]; next_page_token?: string | null }>(`/v1beta1/news?${q}`);
       out.push(...(r.news || []));

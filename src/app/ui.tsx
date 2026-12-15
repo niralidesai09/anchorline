@@ -88,3 +88,23 @@ export function when(d: string | Date | null | undefined) {
   if (!d) return "—";
   return new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + " IST";
 }
+
+/** Compliance scoreboard: each hard rule with a labelled status pill. */
+export function Scoreboard({ items }: { items: { label: string; value: string; level: "ok" | "warn" | "bad" }[] }) {
+  const word = { ok: "✔ OK", warn: "• Watch", bad: "✖ Breach" } as const;
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <table className="table" aria-label="Rule compliance scoreboard">
+        <tbody>
+          {items.map((i) => (
+            <tr key={i.label}>
+              <td>{i.label}</td>
+              <td>{i.value}</td>
+              <td><span className={`badge ${i.level === "ok" ? "ok" : i.level === "bad" ? "bad" : "warn"}`}>{word[i.level]}</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

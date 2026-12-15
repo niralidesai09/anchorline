@@ -2,6 +2,7 @@ import { alpaca } from "./alpaca";
 import { env } from "./env";
 import { kvGet, kvSet, sql } from "./db";
 import { cluster, type RawItem } from "./dedupe";
+import { plainText } from "./evidence";
 
 const WIRES: [RegExp, string][] = [
   [/business ?wire/i, "wire:businesswire"],
@@ -118,6 +119,7 @@ export async function fetchAlpacaNews(sinceIso: string): Promise<RawItem[]> {
       out.push({
         symbol: s, headline: n.headline, summary: (n.summary || "").slice(0, 600), url: n.url,
         sourceKey: alpacaSourceKey(n.source, n.author), publishedAt: n.created_at,
+        content: n.content ? plainText(n.content).slice(0, 6000) : undefined,
       });
     }
   }
@@ -146,8 +148,8 @@ export async function ingest(now = new Date()) {
       await sql()`update news_events set corroborations = corroborations || ${sql().json(e.corroborations as never)} where id = ${e.existingId}`;
       continue;
     }
-    const r = await sql()`insert into news_events (id, symbol, headline, summary, url, source_key, published_at, corroborations, stage)
-      values (${e.id}, ${e.item.symbol}, ${e.item.headline}, ${e.item.summary}, ${e.item.url}, ${e.item.sourceKey}, ${e.item.publishedAt},
+    const r = await sql()`insert into news_events (id, symbol, headline, summary, content, url, source_key, published_at, corroborations, stage)
+      values (${e.id}, ${e.item.symbol}, ${e.item.headline}, ${e.item.summary}, ${e.item.content ?? null}, ${e.item.url}, ${e.item.sourceKey}, ${e.item.publishedAt},
               ${sql().json(e.corroborations as never)}, ${e.item.symbol ? "new" : "context"})
       on conflict (id) do nothing returning id`;
     created += r.length;

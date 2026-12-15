@@ -27,6 +27,8 @@ export interface RawItem {
   url: string;
   sourceKey: string;
   publishedAt: string;
+  /** Plain-text article body snapshot, kept so the reason stays checkable if the link dies. */
+  content?: string;
 }
 
 /**

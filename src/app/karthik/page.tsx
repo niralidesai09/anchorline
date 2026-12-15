@@ -1,6 +1,6 @@
 import { requireView } from "@/lib/session";
-import { overview, tradesAll, tradeStats, skippedIdeas, trustScores, trustHistory, ruleHistory, emailLog, costByDay, systemStatus, START_EQUITY } from "@/lib/dashboard";
-import { Nav, Change, ValueChart, Stat, NotConnected, usd, signed, pctS, tone, when, word } from "../ui";
+import { overview, tradesAll, tradeStats, skippedIdeas, trustScores, trustHistory, ruleHistory, emailLog, costByDay, systemStatus, START_EQUITY, rulesCheck } from "@/lib/dashboard";
+import { Nav, Change, ValueChart, Stat, NotConnected, Scoreboard, usd, signed, pctS, tone, when, word } from "../ui";
 
 export const dynamic = "force-dynamic";
 
@@ -8,14 +8,14 @@ export default async function Karthik() {
   const role = await requireView("karthik");
   let data;
   try {
-    const [ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status] = await Promise.all([
-      overview(), tradesAll(), tradeStats(), skippedIdeas(), trustScores(), trustHistory(), ruleHistory(), emailLog(), costByDay(), systemStatus(),
+    const [ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status, check] = await Promise.all([
+      overview(), tradesAll(), tradeStats(), skippedIdeas(), trustScores(), trustHistory(), ruleHistory(), emailLog(), costByDay(), systemStatus(), rulesCheck(),
     ]);
-    data = { ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status };
+    data = { ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status, check };
   } catch (e) {
     return <main className="wrap"><Nav role={role} on="karthik" /><NotConnected error={String((e as Error).message)} /></main>;
   }
-  const { ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status } = data;
+  const { ov, trades, stats, skipped, trust, trustLog, rules, emails, costs, status, check } = data;
   const hbAge = status.heartbeat ? (Date.now() - new Date(status.heartbeat.at).getTime()) / 60000 : Infinity;
   const healthy = hbAge < 5 && status.heartbeat?.ok;
   const open = trades.filter((t) => t.status === "open" || t.status === "submitted");
@@ -36,6 +36,9 @@ export default async function Karthik() {
           <div className="muted small">Last run {when(status.heartbeat?.at)}</div>
         </Stat>
       </div>
+
+      <h2>Rule check</h2>
+      <Scoreboard items={check.board} />
 
       <h2>Portfolio value over the pilot</h2>
       <ValueChart series={ov.series} base={START_EQUITY} label="Total portfolio value (paper money)" />
@@ -59,12 +62,14 @@ export default async function Karthik() {
                 <summary>Why?</summary>
                 <div className="why small">
                   <p><b>News:</b> <a href={t.url} target="_blank" rel="noreferrer">{t.headline}</a> <span className="muted">({t.source_key}, {when(t.news_published_at)})</span></p>
+                  {t.evidence_quote ? <p><b>The news said:</b> “{t.evidence_quote}”</p> : null}
                   <p><b>Reason:</b> {t.reason}</p>
                   <p><b>Confidence:</b> {Math.round(Number(t.confidence) * 100)}% · <b>Expected move:</b> {pctS(Number(t.expected_move_pct || 0))}</p>
                   <p><b>Exit plan:</b> {t.exit_plan}</p>
                   <p><b>For:</b> {t.bull_case}</p>
                   <p><b>Against:</b> {t.bear_case}</p>
                   {t.status === "closed" ? <p><b>Result vs market:</b> {pctS(Number(t.return_pct))} vs S&P 500 {pctS(Number(t.spy_return_pct))}</p> : null}
+                  <p><a href={`/trades/${t.id}`}>Full public record of this trade →</a></p>
                 </div>
               </details>
             </div>

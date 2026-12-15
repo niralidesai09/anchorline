@@ -30,9 +30,16 @@ export function assertPaperOnly(): void {
   }
 }
 
+/** Paper key IDs start with "PK"; live keys start with "AK". A live key is refused. */
+export function assertPaperKey(keyId: string): void {
+  if (!/^PK/.test(keyId)) throw new Error("REFUSING TO START: ALPACA_KEY_ID is not a paper key (paper keys start with PK).");
+}
+
 export function alpacaKeys() {
   assertPaperOnly();
-  return { keyId: req("ALPACA_KEY_ID"), secret: req("ALPACA_SECRET_KEY") };
+  const keyId = req("ALPACA_KEY_ID");
+  assertPaperKey(keyId);
+  return { keyId, secret: req("ALPACA_SECRET_KEY") };
 }
 
 export const env = {

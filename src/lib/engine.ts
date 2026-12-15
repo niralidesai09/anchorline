@@ -1,3 +1,4 @@
+import { quoteFound } from "./evidence";
 import { alpaca, type AlpacaOrder, type AlpacaPosition } from "./alpaca";
 import { currentConfig, kvGet, kvSet, sql } from "./db";
 import { marketState, tradingDays, dayIndex, etParts, type MarketState } from "./market";
@@ -225,7 +226,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     let d;
     try {
       d = await debate({
-        symbol: sym, headline: c.headline, summary: c.summary || "", url: c.url, sourceKey: c.source_key, sourceTrust: trust,
+        symbol: sym, headline: c.headline, summary: c.summary || "", content: c.content || "", url: c.url, sourceKey: c.source_key, sourceTrust: trust,
         publishedAt: published.toISOString(), corroborations: (c.corroborations || []).length, price,
         dayChangePct: prevClose ? ((price - prevClose) / prevClose) * 100 : 0, premovePct: premove, macro,
         customInstructions: cfg.custom_instructions, rulesSummary: rulesSummary(cfg),
@@ -239,6 +240,12 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       continue;
     }
     await sql()`update news_events set debate = ${sql().json(d as never)} where id = ${c.id}`;
+    // The judge must quote the article word for word; a quote code cannot find means SKIP.
+    if (d.judge && d.judge.decision === "buy" && !quoteFound(d.judge.evidence_quote, c.headline, c.summary || "", c.content || "")) {
+      await sql()`update news_events set stage = 'skipped', reject_reason = ${"evidence quote not found word for word in the article"} where id = ${c.id}`;
+      log.push(`skip ${sym}: judge's evidence quote not found in the article`);
+      continue;
+    }
     if (!d.judge || d.judge.decision !== "buy") {
       await sql()`update news_events set stage = 'skipped', reject_reason = ${`judge: ${d.judge?.reason || "no verdict"}`} where id = ${c.id}`;
       log.push(`judge skipped ${sym}: ${d.judge?.reason?.slice(0, 120)}`);
@@ -254,7 +261,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     }
     const r = await placeBuy(proposal, decision, {
       headline: c.headline, url: c.url, sourceKey: c.source_key, newsPublishedAt: published.toISOString(), reason: d.judge.reason,
-      bull: d.bull, bear: d.bear, confidence: d.judge.confidence, expectedMovePct: d.judge.expected_move_pct,
+      bull: d.bull, bear: d.bear, evidenceQuote: d.judge.evidence_quote, catalystType: d.judge.catalyst_type, newsSnapshot: (c.content || c.summary || "").slice(0, 4000), confidence: d.judge.confidence, expectedMovePct: d.judge.expected_move_pct,
       exitPlan: `${d.judge.exit_plan} Stop-loss $${decision.stopPrice}, take-profit $${decision.takeProfitPrice}, and sold by the close of trading day ${cfg.max_hold_days} at the latest.`,
       sector: proposal.sector,
     });

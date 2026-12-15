@@ -97,6 +97,8 @@ export async function triage(events: { id: string; symbol: string; headline: str
 // --------------------------------------------------------------------------------------
 const JudgeSchema = z.object({
   decision: z.enum(["buy", "skip"]),
+  catalyst_type: z.enum(["earnings_beat", "guidance_raise", "fda_approval", "contract_win", "m_and_a_target", "analyst_upgrade", "product_launch", "buyback", "other"]),
+  evidence_quote: z.string(),
   confidence: z.number(),
   reason: z.string(),
   expected_move_pct: z.number(),
@@ -109,6 +111,7 @@ export interface DebateInput {
   symbol: string;
   headline: string;
   summary: string;
+  content: string;
   url: string;
   sourceKey: string;
   sourceTrust: number;
@@ -142,6 +145,7 @@ function caseFile(d: DebateInput) {
   return `<news_item symbol="${d.symbol}" source="${d.sourceKey}" source_trust="${d.sourceTrust.toFixed(2)}" published="${d.publishedAt}" corroborating_reports="${d.corroborations}">
 ${esc(d.headline)}
 ${esc(d.summary).slice(0, 800)}
+${d.content ? `ARTICLE TEXT:\n${esc(d.content).slice(0, 3500)}` : ""}
 </news_item>
 Market data (from our broker, trustworthy): price $${d.price.toFixed(2)}, change today ${d.dayChangePct.toFixed(2)}%, move since the news ${d.premovePct.toFixed(2)}%.
 Macro context (official releases): ${d.macro.length ? d.macro.map(esc).join(" | ") : "none today"}.`;
@@ -170,7 +174,9 @@ export async function debate(d: DebateInput): Promise<{ bull: string; bear: stri
       `${role} You are the judge. Weigh both cases and decide BUY or SKIP. A trade without a good reason is worse than no trade: skip is a normal answer. ` +
       `Buy only if the news is specific, fresh, material, and not already priced in, and the 1-3 day upside clearly beats the risk. ` +
       `confidence: 0 to 1 that the stock beats the S&P 500 over the holding period. expected_move_pct: your central estimate. ` +
-      `reason: 2 short plain-English sentences a non-expert can check against the news link. exit_plan: one sentence. key_risk: one sentence.\n` +
+      `reason: 2 short plain-English sentences a non-expert can check against the news link. exit_plan: one sentence. key_risk: one sentence. ` +
+      `evidence_quote: copy, word for word, the single sentence or phrase (20-200 characters) from the headline or article text above that is the catalyst. Do not paraphrase: code checks it against the article and any quote it cannot find means SKIP. ` +
+      `catalyst_type: the kind of event.\n` +
       `Pilot rules (enforced separately by code): ${d.rulesSummary}\n` +
       (d.customInstructions.length ? `Standing instructions from the investment head: ${d.customInstructions.map(esc).join("; ")}` : ""),
     messages: [

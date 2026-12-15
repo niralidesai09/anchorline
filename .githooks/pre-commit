@@ -1,0 +1,7 @@
+#!/bin/sh
+# Blocks commits of secret files, prompt files, and anything that looks like a key.
+bad=$(git diff --cached --name-only | grep -Ei '(^|/)\.env($|\.)|prompt|\.pem$|credentials' | grep -v '^\.env\.example$')
+if [ -n "$bad" ]; then echo "pre-commit: refusing to commit secret/prompt files:"; echo "$bad"; exit 1; fi
+if git diff --cached -U0 | grep -E '^\+' | grep -Eq 'sk-ant-[A-Za-z0-9_-]{20,}|APCA-API-SECRET-KEY: *[A-Za-z0-9]{20,}|postgres(ql)?://[^ ]*:[^ @]+@'; then
+  echo "pre-commit: a staged line looks like a secret value. Remove it."; exit 1; fi
+exit 0

@@ -32,6 +32,7 @@ create table if not exists news_events (
   debate jsonb,
   reject_reason text
 );
+alter table news_events add column if not exists content text;
 create index if not exists news_events_seen on news_events(first_seen_at desc);
 create index if not exists news_events_stage on news_events(stage);
 
@@ -71,6 +72,9 @@ create table if not exists trades (
   created_at timestamptz not null default now()
 );
 create unique index if not exists trades_event_symbol on trades(event_id, symbol);
+alter table trades add column if not exists evidence_quote text;
+alter table trades add column if not exists catalyst_type text;
+alter table trades add column if not exists news_snapshot text;
 
 create table if not exists config_versions (
   version serial primary key,
@@ -140,6 +144,8 @@ create table if not exists reports (
   subject text,
   body text
 );
+alter table reports add column if not exists attempts int not null default 0;
+alter table reports add column if not exists claimed_at timestamptz not null default now();
 
 create table if not exists kv (
   k text primary key,

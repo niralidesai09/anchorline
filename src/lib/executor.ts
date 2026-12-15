@@ -18,6 +18,9 @@ export interface TradeMeta {
   sourceKey: string;
   newsPublishedAt: string;
   reason: string;
+  evidenceQuote: string;
+  catalystType: string;
+  newsSnapshot: string;
   bull: string;
   bear: string;
   confidence: number;
@@ -32,9 +35,9 @@ export async function placeBuy(p: BuyProposal, d: BuyDecision, meta: TradeMeta):
 
   // Record intent first. The unique key on client_order_id makes a second attempt a no-op.
   const inserted = await sql()`insert into trades (id, event_id, symbol, client_order_id, status, headline, url, source_key, news_published_at,
-      reason, bull_case, bear_case, confidence, expected_move_pct, exit_plan, sector, qty, stop_price, take_profit_price, gate_checks)
+      reason, evidence_quote, catalyst_type, news_snapshot, bull_case, bear_case, confidence, expected_move_pct, exit_plan, sector, qty, stop_price, take_profit_price, gate_checks)
     values (${cid}, ${p.eventId}, ${p.symbol}, ${cid}, 'submitting', ${meta.headline}, ${meta.url}, ${meta.sourceKey}, ${meta.newsPublishedAt},
-      ${meta.reason}, ${meta.bull}, ${meta.bear}, ${meta.confidence}, ${meta.expectedMovePct}, ${meta.exitPlan}, ${meta.sector}, ${d.qty},
+      ${meta.reason}, ${meta.evidenceQuote}, ${meta.catalystType}, ${meta.newsSnapshot}, ${meta.bull}, ${meta.bear}, ${meta.confidence}, ${meta.expectedMovePct}, ${meta.exitPlan}, ${meta.sector}, ${d.qty},
       ${d.stopPrice}, ${d.takeProfitPrice}, ${sql().json(d.checks as never)})
     on conflict do nothing returning id`;
   if (!inserted.length) return { placed: false, note: "already submitted for this event (idempotent skip)" };

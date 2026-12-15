@@ -48,6 +48,7 @@ details[open] summary { margin-bottom: 8px; }
 .badge { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; padding: 10px 14px; border-radius: 12px; }
 .badge.ok { background: var(--up-bg); color: var(--up); }
 .badge.bad { background: var(--down-bg); color: var(--down); }
+.badge.warn { background: #FEF3C7; color: #92400E; }
 .note { font-size: 13px; color: var(--muted); margin-top: 28px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }

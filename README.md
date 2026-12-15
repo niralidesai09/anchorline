@@ -37,6 +37,7 @@ Ingest → Dedupe → Score → Debate → Risk gate → Execute → Monitor →
 - **Score** (Claude Haiku 5.5, cheap): rejects stale news, round-ups, rumours, opinion and price recaps. Keeps only material, upward, company-specific events.
 - **Pre-checks before paying for a debate**: price ≥ $5, ≥ $20M daily dollar volume, the stock has not already moved > 5% since the news, the source is trusted enough, and there is room in the rules.
 - **Debate** (Claude Opus 5.5): a bull case, then a bear case, then a judge that returns strict JSON (buy/skip, confidence, plain-English reason, expected move, exit plan). Skip is normal.
+- **Evidence check**: the judge must copy the exact words from the article that justify the buy. Code checks they appear word for word in the saved article text; a made-up or paraphrased quote means SKIP. The article text is saved with the trade, so the reason stays checkable even if the link later dies.
 - **Size**: 9% × source trust × confidence factor, never above the cap.
 - **Monitor**: each minute it checks exits, the inbox and new news.
 - **Learn** ([`learn.ts`](src/lib/learn.ts)): see below.
@@ -65,6 +66,11 @@ Because the signal is the result *relative to the market*, a day when everything
 
 ## Dashboard
 
+Every trade has a **public, read-only record** at `/trades/<id>`: the news, the quoted words, the reason, every rule check, the order and the result. The daily report links to it.
+
+A **rule-check scoreboard** on Karthik's and Mr Anand's views shows the largest position vs the 10% cap, cash, the oldest position's day count vs the 3-day limit, trades missing a link, completed trades vs 20, and the broker's own margin and shorting settings, read back live.
+
+
 Pages open on a phone and lead with one plain sentence. Access is checked on the server with a signed cookie. The login page offers one-click demo access to each view:
 
 - **Karthik** (`/karthik`): system health, every trade with a "Why?" drawer (news link, reason, for/against, exit plan, result vs S&P 500), source trust scores and why they changed, ideas turned down, rule-change history, emails received (verified or not), daily AI cost, and recent runs.
@@ -78,6 +84,7 @@ Pages open on a phone and lead with one plain sentence. Access is checked on the
 - **Market hours and holidays** come from Alpaca's clock and calendar.
 - **Retries**: broker calls retry with backoff, and the AI SDK retries. Each step of a run is isolated, so exits still run if news, AI or email fail.
 - **Heartbeat and alerts**: every run records a heartbeat (shown on the dashboard). A run with errors emails an alert, at most every 30 minutes.
+- **Paper-key guard**: the system also refuses to start unless the key ID is a paper key (`PK…`). Repo-scan tests check that only the executor can send orders, nothing points at the live endpoint, and no secret or prompt file is tracked. A pre-commit hook (`.githooks/pre-commit`) blocks secret and prompt files.
 - **Secrets** live only in environment variables (`.env.local` locally, Vercel env in production). `.env*` is git-ignored.
 
 ## Choices I made (and why)
