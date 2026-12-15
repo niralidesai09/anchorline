@@ -21,7 +21,7 @@ async function fetchText(url: string, timeoutMs = 10000): Promise<string> {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const r = await fetch(url, { headers: { "User-Agent": env.secUserAgent(), Accept: "application/atom+xml,application/xml,text/xml,*/*" }, signal: ctl.signal, cache: "no-store" });
+    const r = await fetch(url, { headers: { "User-Agent": env.secUserAgent(), "Accept-Encoding": "gzip, deflate", Accept: "application/atom+xml,application/xml,text/xml,*/*" }, signal: ctl.signal, cache: "no-store" });
     if (!r.ok) throw new Error(`${url} -> ${r.status}`);
     return await r.text();
   } finally {
@@ -51,6 +51,22 @@ const IMPORTANT_8K_ITEMS: Record<string, string> = {
   "5.02": "executive change", "7.01": "Reg FD disclosure", "8.01": "other material event", "1.02": "agreement terminated",
   "2.05": "restructuring costs", "2.06": "impairment", "3.01": "delisting notice",
 };
+
+/** SEC asks for at most 10 requests a second and blocks bursts for a while; a filing feed every 3 minutes is plenty. */
+async function secThrottled(): Promise<RawItem[]> {
+  const now = Date.now();
+  const st = (await kvGet<{ next: number }>("sec_next_fetch")) || { next: 0 };
+  if (now < st.next) return [];
+  try {
+    const items = await fetchSec8K();
+    await kvSet("sec_next_fetch", { next: now + 3 * 60_000 });
+    return items;
+  } catch (e) {
+    // Refused (403/429) or down: back off 15 minutes. Alpaca news remains the main feed meanwhile.
+    await kvSet("sec_next_fetch", { next: now + 15 * 60_000 });
+    throw e;
+  }
+}
 
 export async function fetchSec8K(): Promise<RawItem[]> {
   const xml = await fetchText("https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&count=100&output=atom");
@@ -131,7 +147,7 @@ export async function ingest(now = new Date()) {
   const last = await kvGet<string>("last_ingest_at");
   const since = new Date(Math.max(now.getTime() - 3 * 3600_000, last ? new Date(last).getTime() - 10 * 60000 : 0));
   const failures: string[] = [];
-  const results = await Promise.allSettled([fetchAlpacaNews(since.toISOString()), fetchSec8K(), fetchMacro()]);
+  const results = await Promise.allSettled([fetchAlpacaNews(since.toISOString()), secThrottled(), fetchMacro()]);
   const names = ["alpaca", "sec", "macro"];
   const items: RawItem[] = [];
   results.forEach((r, i) => (r.status === "fulfilled" ? items.push(...r.value) : failures.push(`${names[i]}: ${String(r.reason).slice(0, 200)}`)));
