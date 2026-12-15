@@ -1,0 +1,120 @@
+import { PAPER_BASE_URL, DATA_BASE_URL, alpacaKeys } from "./env";
+
+export class AlpacaError extends Error {
+  constructor(public status: number, public body: string, public path: string) {
+    super(`Alpaca ${status} on ${path}: ${body.slice(0, 300)}`);
+  }
+}
+
+async function call<T>(base: string, path: string, init: RequestInit = {}, retries = 2): Promise<T> {
+  const { keyId, secret } = alpacaKeys(); // throws if not the paper endpoint
+  const url = `${base}${path}`;
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        "APCA-API-KEY-ID": keyId,
+        "APCA-API-SECRET-KEY": secret,
+        "Content-Type": "application/json",
+        ...(init.headers || {}),
+      },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const text = await res.text();
+      return (text ? JSON.parse(text) : null) as T;
+    }
+    const body = await res.text();
+    const transient = res.status === 429 || res.status >= 500;
+    if (transient && attempt < retries) {
+      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt + Math.random() * 250));
+      continue;
+    }
+    throw new AlpacaError(res.status, body, path);
+  }
+}
+const trading = <T>(path: string, init?: RequestInit) => call<T>(PAPER_BASE_URL, path, init);
+const data = <T>(path: string) => call<T>(DATA_BASE_URL, path);
+
+export interface AlpacaAccount {
+  id: string; status: string; currency: string; cash: string; equity: string; last_equity: string;
+  buying_power: string; portfolio_value: string; trading_blocked: boolean; account_blocked: boolean;
+  multiplier: string; shorting_enabled: boolean;
+}
+export interface AlpacaPosition {
+  symbol: string; qty: string; avg_entry_price: string; market_value: string; current_price: string;
+  unrealized_pl: string; unrealized_plpc: string; side: string; asset_class: string;
+}
+export interface AlpacaOrder {
+  id: string; client_order_id: string; symbol: string; side: "buy" | "sell"; qty: string | null;
+  filled_qty: string; filled_avg_price: string | null; status: string; type: string; order_class: string;
+  limit_price: string | null; stop_price: string | null; created_at: string; filled_at: string | null;
+  submitted_at: string; legs?: AlpacaOrder[] | null;
+}
+export interface AlpacaClock { timestamp: string; is_open: boolean; next_open: string; next_close: string }
+export interface AlpacaCalendarDay { date: string; open: string; close: string }
+export interface AlpacaAsset { symbol: string; class: string; tradable: boolean; status: string; fractionable: boolean; name: string; exchange: string }
+export interface AlpacaNews {
+  id: number; headline: string; author: string; created_at: string; updated_at: string; summary: string;
+  url: string; symbols: string[]; source: string; content?: string;
+}
+export interface Snapshot {
+  latestTrade?: { p: number; t: string };
+  latestQuote?: { ap: number; bp: number };
+  dailyBar?: { o: number; h: number; l: number; c: number; v: number };
+  prevDailyBar?: { o: number; h: number; l: number; c: number; v: number };
+  minuteBar?: { c: number };
+}
+
+export const alpaca = {
+  account: () => trading<AlpacaAccount>("/v2/account"),
+  clock: () => trading<AlpacaClock>("/v2/clock"),
+  calendar: (start: string, end: string) => trading<AlpacaCalendarDay[]>(`/v2/calendar?start=${start}&end=${end}`),
+  positions: () => trading<AlpacaPosition[]>("/v2/positions"),
+  asset: (symbol: string) => trading<AlpacaAsset>(`/v2/assets/${encodeURIComponent(symbol)}`),
+  openOrders: () => trading<AlpacaOrder[]>("/v2/orders?status=open&nested=true&limit=500"),
+  ordersSince: (afterIso: string) =>
+    trading<AlpacaOrder[]>(`/v2/orders?status=all&nested=true&limit=500&direction=asc&after=${encodeURIComponent(afterIso)}`),
+  orderByClientId: (cid: string) =>
+    trading<AlpacaOrder>(`/v2/orders:by_client_order_id?client_order_id=${encodeURIComponent(cid)}`),
+  submitOrder: (body: Record<string, unknown>) => trading<AlpacaOrder>("/v2/orders", { method: "POST", body: JSON.stringify(body) }),
+  cancelOrder: (id: string) => trading<null>(`/v2/orders/${id}`, { method: "DELETE" }),
+  closePosition: (symbol: string, qty?: number) =>
+    trading<AlpacaOrder>(`/v2/positions/${encodeURIComponent(symbol)}${qty ? `?qty=${qty}` : ""}`, { method: "DELETE" }),
+  portfolioHistory: (period = "1M", timeframe = "1D") =>
+    trading<{ timestamp: number[]; equity: (number | null)[]; profit_loss: (number | null)[]; base_value: number }>(
+      `/v2/account/portfolio/history?period=${period}&timeframe=${timeframe}&intraday_reporting=market_hours`,
+    ),
+  news: async (startIso: string, limit = 50): Promise<AlpacaNews[]> => {
+    const out: AlpacaNews[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < 4; page++) {
+      const q = new URLSearchParams({ start: startIso, limit: String(limit), sort: "desc", include_content: "false" });
+      if (token) q.set("page_token", token);
+      const r = await data<{ news: AlpacaNews[]; next_page_token?: string | null }>(`/v1beta1/news?${q}`);
+      out.push(...(r.news || []));
+      if (!r.next_page_token) break;
+      token = r.next_page_token;
+    }
+    return out;
+  },
+  snapshots: async (symbols: string[]): Promise<Record<string, Snapshot>> => {
+    if (symbols.length === 0) return {};
+    const q = new URLSearchParams({ symbols: symbols.join(","), feed: "iex" });
+    return data<Record<string, Snapshot>>(`/v2/stocks/snapshots?${q}`);
+  },
+  /** Price of a symbol at (or just after) a given time, from 1-minute bars. */
+  priceAt: async (symbol: string, iso: string): Promise<number | null> => {
+    const t = new Date(iso).getTime();
+    const q = new URLSearchParams({ timeframe: "1Min", start: new Date(t - 20 * 60000).toISOString(), end: new Date(t + 20 * 60000).toISOString(), limit: "100", feed: "iex" });
+    const r = await data<{ bars: { t: string; c: number; o: number }[] | null }>(`/v2/stocks/${encodeURIComponent(symbol)}/bars?${q}`);
+    if (!r.bars || !r.bars.length) return null;
+    const nearest = r.bars.reduce((best, b) => (Math.abs(new Date(b.t).getTime() - t) < Math.abs(new Date(best.t).getTime() - t) ? b : best));
+    return nearest.c;
+  },
+  dailyCloses: async (symbol: string, startDate: string, endDate: string) => {
+    const q = new URLSearchParams({ timeframe: "1Day", start: startDate, end: endDate, feed: "iex", limit: "100" });
+    const r = await data<{ bars: { t: string; c: number; o: number }[] | null }>(`/v2/stocks/${encodeURIComponent(symbol)}/bars?${q}`);
+    return r.bars || [];
+  },
+};

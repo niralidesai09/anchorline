@@ -1,0 +1,20 @@
+# Backup scheduler. The main one is cron-job.org every minute; this fires every 5 minutes
+# in case that fails. GitHub may delay scheduled runs, which is fine for a backup.
+name: backup-tick
+on:
+  schedule:
+    - cron: "*/5 * * * 1-5"
+    - cron: "*/30 * * * 0,6"
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Call the tick endpoint
+        env:
+          TICK_URL: ${{ secrets.TICK_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$TICK_URL" ]; then echo "TICK_URL secret not set"; exit 0; fi
+          curl -sS -m 320 -H "Authorization: Bearer $CRON_SECRET" "$TICK_URL" | head -c 2000

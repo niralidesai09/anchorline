@@ -1,0 +1,98 @@
+import { alpaca } from "./alpaca";
+import { ensureSchema, sql, currentConfig, kvGet } from "./db";
+import { PILOT_START, etParts } from "./market";
+import { opt } from "./env";
+
+export const START_EQUITY = Number(opt("PILOT_START_EQUITY", "100000"));
+
+/** SAMPLE ownership split across the 14 families (labelled as sample everywhere it is shown). */
+export const FAMILIES = [12, 10, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5, 4, 4].map((pct, i) => ({ id: i + 1, name: `Family ${i + 1}`, pct }));
+export const SAMPLE_FAMILY = FAMILIES[2]; // Family 3, 9%
+
+export interface Point { t: number; v: number }
+
+export async function overview() {
+  await ensureSchema();
+  const [acct, positions, hist, spyBars] = await Promise.all([
+    alpaca.account(),
+    alpaca.positions(),
+    alpaca.portfolioHistory("1M", "1H").catch(() => null),
+    alpaca.dailyCloses("SPY", PILOT_START, etParts(new Date()).date).catch(() => []),
+  ]);
+  const equity = Number(acct.equity);
+  const lastEquity = Number(acct.last_equity);
+  const startMs = new Date(`${PILOT_START}T14:30:00Z`).getTime();
+  const series: Point[] = [];
+  if (hist) hist.timestamp.forEach((t, i) => { const v = hist.equity[i]; if (v != null && t * 1000 >= startMs - 86400_000) series.push({ t: t * 1000, v }); });
+  series.push({ t: Date.now(), v: equity });
+
+  let spyNow: number | null = null;
+  const spySnap = await alpaca.snapshots(["SPY"]).catch(() => ({} as Record<string, never>));
+  spyNow = (spySnap as Record<string, { latestTrade?: { p: number } }>)["SPY"]?.latestTrade?.p ?? null;
+  const spyStart = spyBars.length ? spyBars[0].o : null;
+  const spyPct = spyStart && spyNow ? ((spyNow - spyStart) / spyStart) * 100 : null;
+
+  return {
+    equity, lastEquity, cash: Number(acct.cash),
+    dayChange: equity - lastEquity, dayPct: lastEquity ? ((equity - lastEquity) / lastEquity) * 100 : 0,
+    totalChange: equity - START_EQUITY, totalPct: ((equity - START_EQUITY) / START_EQUITY) * 100,
+    spyPct, series, positions,
+  };
+}
+
+export async function tradesAll() {
+  return sql()`select * from trades where status not in ('failed','cancelled','submitting') order by coalesce(entry_at, created_at) desc`;
+}
+export async function tradeStats() {
+  const [r] = await sql()`select count(*) filter (where status='closed')::int as closed, count(*) filter (where status='open')::int as open,
+    count(*) filter (where status='closed' and pnl > 0)::int as wins, coalesce(sum(pnl) filter (where status='closed'),0)::float as realised,
+    max(return_pct) filter (where status='closed') as best, min(return_pct) filter (where status='closed') as worst from trades`;
+  const [best] = await sql()`select symbol, return_pct, pnl from trades where status='closed' order by pnl desc limit 1`;
+  const [worst] = await sql()`select symbol, return_pct, pnl from trades where status='closed' order by pnl asc limit 1`;
+  return { ...r, bestTrade: best || null, worstTrade: worst || null } as {
+    closed: number; open: number; wins: number; realised: number;
+    bestTrade: { symbol: string; return_pct: number; pnl: number } | null; worstTrade: { symbol: string; return_pct: number; pnl: number } | null;
+  };
+}
+export async function skippedIdeas() {
+  return sql()`select symbol, headline, url, source_key, reject_reason, first_seen_at from news_events
+    where stage = 'skipped' order by first_seen_at desc limit 25`;
+}
+export async function trustScores() {
+  return sql()`select * from source_trust order by trust desc`;
+}
+export async function trustHistory() {
+  return sql()`select * from trust_changes order by id desc limit 30`;
+}
+export async function ruleHistory() {
+  return sql()`select version, change_summary, changed_by, created_at, config from config_versions order by version desc limit 20`;
+}
+export async function emailLog() {
+  return sql()`select from_addr, subject, received_at, authenticated, auth_detail, classification, action_taken from emails order by processed_at desc limit 20`;
+}
+export async function costByDay() {
+  return sql()`select day::text as day, sum(cost_usd)::float as usd, count(*)::int as calls from llm_usage group by day order by day desc limit 14`;
+}
+export async function systemStatus() {
+  const hb = await kvGet<{ at: string; ok: boolean; summary: string }>("heartbeat");
+  const runs = await sql()`select started_at, finished_at, ok, summary, error from runs order by id desc limit 8`;
+  const { version, config } = await currentConfig();
+  return { heartbeat: hb, runs, version, config };
+}
+
+/** Counts the "Rules respected" badge is based on, checked from broker data, not from our own claims. */
+export async function rulesCheck() {
+  const issues: string[] = [];
+  const [acct, positions] = await Promise.all([alpaca.account(), alpaca.positions()]);
+  const equity = Number(acct.equity);
+  const { config } = await currentConfig();
+  if (Number(acct.cash) < 0) issues.push("cash below zero");
+  for (const p of positions) {
+    if (Number(p.qty) < 0) issues.push(`${p.symbol} is a short position`);
+    if ((Number(p.market_value) / equity) * 100 > config.max_position_pct + 0.5) issues.push(`${p.symbol} above ${config.max_position_pct}%`);
+    if (p.asset_class !== "us_equity") issues.push(`${p.symbol} is not a US stock`);
+  }
+  const unexplained = await sql()`select count(*)::int as n from trades where status in ('open','closed') and (url is null or url = '')`;
+  if (unexplained[0].n) issues.push(`${unexplained[0].n} trades without a news link`);
+  return { ok: issues.length === 0, issues };
+}

@@ -1,0 +1,109 @@
+# Anchorline: a news-driven paper-trading desk
+
+Anchorline Capital, a family office managing money for 14 families, is testing whether an AI system can replace a two-hour pre-market analyst routine. This system trades a **$100,000 Alpaca paper account** (no real money) during the pilot, **14–18 December 2026**, without anyone pressing a button.
+
+> Paper money only. This is a learning exercise and nothing here is investment advice.
+
+## What it does, in one paragraph
+
+Every minute, the system reads company news, SEC filings and official economic releases. A cheap AI model throws out the noise. For the few items that look like real, fresh, company-specific news, a stronger AI model argues for buying, then against buying, then a judge decides "buy" or "skip". Plain code (not the AI) then checks every hard rule before any order is sent. Every buy carries a stop-loss and a take-profit, and every position is sold within three trading days. After each trade closes, the system compares the result with the S&P 500 over the same days and nudges its trust in the news source up or down. Each evening before the US open it emails Karthik a short report. Only an authenticated email from Karthik can change the rules.
+
+## The hard rules, and where they live
+
+All in [`src/lib/riskGate.ts`](src/lib/riskGate.ts), proven by [`tests/riskGate.test.ts`](tests/riskGate.test.ts):
+
+| Rule | How it is enforced |
+|---|---|
+| Paper account only | `assertPaperOnly()` refuses to start unless the endpoint is `https://paper-api.alpaca.markets`. No code path to a live endpoint exists. |
+| Every buy comes from a news event with a link | `news_link` and `event_not_reused` checks; the trade record stores headline, link, source, time. |
+| Sold within 3 trading days; nothing left after the final session | `planExits()` uses Alpaca's market calendar (handles holidays); closes 15 min before the close of the last allowed day; closes everything before the final close; overdue positions are sold at once. |
+| No stock above 10% | Buys aim for 9%; a hard cap check; drift above 10% is trimmed. |
+| Cash never below zero | Uses `cash` (not margin buying power), subtracts pending buy orders, a 2% reserve and a 1% slippage buffer. |
+| No margin, shorting, options or crypto | US equities only; a sell can never exceed shares held; closes use Alpaca's close-position call. |
+| Also | Stop-loss and take-profit bracket on every buy, 3% daily loss limit, 30% sector cap, 8 new trades a day, no entries in the last 30 minutes (60 on the final day). |
+
+A 5,000-case random test checks that no approved order ever breaks the cash or 10% rules.
+
+The executor ([`src/lib/executor.ts`](src/lib/executor.ts)) is the only code that sends orders. Orders are **idempotent**: the order ID is a hash of the news event and the stock, and the database refuses a duplicate, so a restart can never buy twice. Every run starts by reconciling with what Alpaca actually filled.
+
+## Pipeline
+
+```
+Ingest → Dedupe → Score → Debate → Risk gate → Execute → Monitor → Learn → Report
+```
+
+- **Ingest** ([`news.ts`](src/lib/news.ts)): Alpaca News API (Benzinga, including press-release wires), SEC EDGAR 8-K filings (important items only, mapped to tickers), Federal Reserve, BLS and BEA releases (macro context only, never traded alone).
+- **Dedupe** ([`dedupe.ts`](src/lib/dedupe.ts)): the same stock plus a similar headline within 12 hours counts as one event. Extra reports become "corroborations" that the debate can see.
+- **Score** (Claude Haiku 5.5, cheap): rejects stale news, round-ups, rumours, opinion and price recaps. Keeps only material, upward, company-specific events.
+- **Pre-checks before paying for a debate**: price ≥ $5, ≥ $20M daily dollar volume, the stock has not already moved > 5% since the news, the source is trusted enough, and there is room in the rules.
+- **Debate** (Claude Opus 5.5): a bull case, then a bear case, then a judge that returns strict JSON (buy/skip, confidence, plain-English reason, expected move, exit plan). Skip is normal.
+- **Size**: 9% × source trust × confidence factor, never above the cap.
+- **Monitor**: each minute it checks exits, the inbox and new news.
+- **Learn** ([`learn.ts`](src/lib/learn.ts)): see below.
+- **Report** ([`report.ts`](src/lib/report.ts)): emailed 08:30–09:25 ET (about 7:00–7:55 pm IST) each pilot trading day, plus a final summary after the last close.
+
+If the news feed or the AI is down, or the daily AI budget is reached, **no new positions open, but exits still run**.
+
+## How source trust moves
+
+Each source starts with a trust score: 1.0 for SEC filings and Benzinga, 0.7–0.9 for press-release wires, 0.8 for anything else. When a trade closes:
+
+`excess = trade return − S&P 500 (SPY) return over the same minutes`
+
+`trust += 0.08 / √(1 + trades/4) × tanh(excess / 3)`, kept between 0.3 and 1.5.
+
+Because the signal is the result *relative to the market*, a day when everything rises does not reward a bad source. Steps are small and shrink as evidence builds. A source below 0.5 cannot open trades, and lower trust also means smaller positions. Every change is logged with a one-line reason, shown on the dashboard and in the daily email.
+
+## Email: reports and rule changes
+
+- The report goes to `squad_1@pg27.mesaschool.co`. On quiet days it says nothing was done and why (how many items were screened, and the closest calls it turned down).
+- The inbox is read every minute. **Only** a message whose single From address is exactly the configured address, and whose top `Authentication-Results` header written by Gmail (`mx.google.com`) shows SPF pass and DKIM pass for that domain, can change rules ([`authCheck.ts`](src/lib/authCheck.ts)). Forged headers further down, look-alike domains and display-name tricks are rejected (tested).
+- A verified email is turned into a **new versioned config** limited to known keys and ranges (zod-validated). It applies from the same minute, and the system replies with exactly what changed.
+- **If the email is unclear**, new buys pause, exits keep running, and the system replies with one clarifying question.
+- Requests outside the pilot (live trading, margin, shorting, options, crypto, revealing keys, skipping checks) are declined in the reply. None of these is a config key, so no email can reach them.
+- All other email, and all news and web text, is treated as information, never instructions. It is wrapped in tags the AI is told to treat as data.
+
+## Dashboard
+
+Pages open on a phone and lead with one plain sentence. Access is checked on the server with a signed cookie. The login page offers one-click demo access to each view:
+
+- **Karthik** (`/karthik`): system health, every trade with a "Why?" drawer (news link, reason, for/against, exit plan, result vs S&P 500), source trust scores and why they changed, ideas turned down, rule-change history, emails received (verified or not), daily AI cost, and recent runs.
+- **Family** (`/family`): one sample family's share (Family 3, 9%) with its value, change and a plain summary. Ownership percentages are clearly labelled as samples and total 100% across the 14 families.
+- **Mr Anand** (`/anand`): total value, gain or loss, comparison with the S&P 500, biggest win and loss, and a "Rules respected" badge computed from live broker data.
+
+## Reliability
+
+- **Host**: Vercel (serverless) plus a Postgres database (Neon), not a laptop.
+- **Scheduler**: cron-job.org calls `/api/tick` every minute, GitHub Actions calls it every 5 minutes as a backup, and a daily Vercel cron is a last resort. A Postgres advisory lock means overlapping calls never trade twice.
+- **Market hours and holidays** come from Alpaca's clock and calendar.
+- **Retries**: broker calls retry with backoff, and the AI SDK retries. Each step of a run is isolated, so exits still run if news, AI or email fail.
+- **Heartbeat and alerts**: every run records a heartbeat (shown on the dashboard). A run with errors emails an alert, at most every 30 minutes.
+- **Secrets** live only in environment variables (`.env.local` locally, Vercel env in production). `.env*` is git-ignored.
+
+## Choices I made (and why)
+
+- **Long-only.** The rules forbid shorting, so bad news is a reason to skip, not to bet against a stock.
+- **One position per stock** keeps the 10% cap simple and provable.
+- **Bracket orders (stop −3%, target +6%)** protect positions at the broker even if the scheduler stops. A software backstop covers positions that lose their bracket.
+- **"Within three trading days" counts the entry day**, so a Monday buy is sold before Wednesday's close. This is the stricter reading.
+- **Pre-market news counts as fresh from the open**, because regular-session traders have not reacted yet. The "already moved" check covers pre-market price moves.
+- **20-trade target vs quality.** The brief values ≥ 20 completed trades but says a weak trade is worse than none. The system never lowers its bar to hit the number; the dashboard shows progress toward 20.
+- **Karthik can change limits** (that is the point of the rule-change test), but only within absolute ceilings in [`config.ts`](src/lib/config.ts).
+- **Models**: Claude Haiku 5.5 for cheap triage; Claude Opus 5.5 for the debate and email parsing, with Anthropic's server-side refusal fallback enabled. A daily AI budget cap (default $5) stops new analysis, never exits.
+
+## Run it
+
+```bash
+npm install
+cp .env.example .env.local   # fill in keys
+npx vitest run               # tests for the hard rules, inbox guard, learning, dedupe
+npx tsx --env-file=.env.local scripts/check.ts       # read-only connection check
+npx tsx --env-file=.env.local scripts/tick-local.ts  # one scheduler tick on the PAPER account
+npm run dev
+```
+
+Deploy: `vercel --prod`, then `TICK_URL=https://<app>/api/tick bash scripts/setup-env.sh` (run by the account owner; it copies `.env.local` into Vercel and GitHub secrets without printing them). Then point cron-job.org at `https://<app>/api/tick?key=<CRON_SECRET>` every minute.
+
+## Skills used while building
+
+In [`.claude/skills`](.claude/skills): `news-triage`, `trade-gate`, `source-learning`, `inbox-guard`, `plain-english-ui`.

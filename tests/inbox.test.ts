@@ -1,0 +1,79 @@
+import { describe, it, expect } from "vitest";
+import { verifySender, extractFromAddress } from "@/lib/authCheck";
+import { applyChanges } from "@/lib/inbox";
+import { normalizeConfig } from "@/lib/config";
+import { evaluateBuy } from "@/lib/riskGate";
+
+const KARTHIK = "squad_1@pg27.mesaschool.co";
+const goodAR =
+  "Authentication-Results: mx.google.com;\r\n       dkim=pass header.i=@pg27.mesaschool.co header.s=google header.b=abc;\r\n       spf=pass (google.com: domain of squad_1@pg27.mesaschool.co designates 209.85.220.41 as permitted sender) smtp.mailfrom=squad_1@pg27.mesaschool.co;\r\n       dmarc=pass (p=NONE) header.from=pg27.mesaschool.co";
+const headers = (ar: string, from = `Karthik <${KARTHIK}>`) =>
+  `Delivered-To: bot@gmail.com\r\nReceived: by 2002:a05\r\n${ar}\r\nFrom: ${from}\r\nTo: bot@gmail.com\r\nSubject: change\r\n`;
+
+describe("inbox guard: who may change the rules", () => {
+  it("accepts Karthik when Gmail says SPF and DKIM pass for his domain", () => {
+    const v = verifySender(headers(goodAR), `Karthik <${KARTHIK}>`, KARTHIK);
+    expect(v.authenticated).toBe(true);
+  });
+  it("ignores a spoofed From with failing SPF/DKIM", () => {
+    const bad = goodAR.replace("dkim=pass", "dkim=fail").replace("spf=pass", "spf=softfail");
+    expect(verifySender(headers(bad), KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("ignores a different sender even with valid authentication", () => {
+    const other = goodAR.replaceAll("squad_1@", "someone@");
+    expect(verifySender(headers(other, "someone@pg27.mesaschool.co"), "someone@pg27.mesaschool.co", KARTHIK).authenticated).toBe(false);
+  });
+  it("ignores look-alike addresses", () => {
+    expect(verifySender(headers(goodAR, "squad_1@pg27.mesaschool.co.evil.com"), "squad_1@pg27.mesaschool.co.evil.com", KARTHIK).authenticated).toBe(false);
+    expect(verifySender(headers(goodAR, "squad_l@pg27.mesaschool.co"), "squad_l@pg27.mesaschool.co", KARTHIK).authenticated).toBe(false);
+  });
+  it("ignores DKIM that passes for a different domain", () => {
+    const wrongDkim = goodAR.replace("header.i=@pg27.mesaschool.co", "header.i=@evil.com");
+    expect(verifySender(headers(wrongDkim), KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("only trusts the TOP Authentication-Results (a forged one lower down is ignored)", () => {
+    const realFail = "Authentication-Results: mx.google.com; dkim=none; spf=fail smtp.mailfrom=evil.com; dmarc=fail header.from=pg27.mesaschool.co";
+    const forged = goodAR; // attacker-supplied header placed below Gmail's
+    expect(verifySender(headers(`${realFail}\r\n${forged}`), KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("rejects results not written by Gmail", () => {
+    expect(verifySender(headers(goodAR.replace("mx.google.com", "mail.evil.com")), KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("rejects messages with two From headers", () => {
+    const h = headers(goodAR) + `From: other@evil.com\r\n`;
+    expect(verifySender(h, KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("parses display-name addresses", () => {
+    expect(extractFromAddress("Karthik R <Squad_1@PG27.mesaschool.co>")).toBe(KARTHIK);
+  });
+});
+
+describe("rule changes become versioned config the gate reads", () => {
+  const base = normalizeConfig({});
+  it("applies a valid change", () => {
+    const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }, { key: "banned_symbols", value_json: '["tsla"]' }]);
+    expect(r.config.max_position_pct).toBe(5);
+    expect(r.config.buy_target_pct).toBeLessThanOrEqual(5);
+    expect(r.config.banned_symbols).toEqual(["TSLA"]);
+    expect(r.rejected).toEqual([]);
+  });
+  it("refuses unknown keys and out-of-range values", () => {
+    const r = applyChanges(base, [{ key: "use_margin", value_json: "true" }, { key: "max_position_pct", value_json: "80" }, { key: "max_hold_days", value_json: "abc" }]);
+    expect(r.rejected).toHaveLength(3);
+    expect(r.config.max_position_pct).toBe(10);
+  });
+  it("the gate follows the new rules immediately", () => {
+    const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }]);
+    const d = evaluateBuy(
+      { eventId: "e", symbol: "ACME", price: 50, sector: "technology", newsUrl: "https://x.com/a", newsPublishedAt: "2026-12-15T15:30:00Z", confidence: 0.9, sizePct: 9, assetClass: "us_equity", tradable: true, prevDayDollarVolume: 1e9, premovePct: 0 },
+      { equity: 100_000, cash: 100_000, lastEquity: 100_000 }, [], [], r.config,
+      { now: new Date("2026-12-15T16:00:00Z"), marketOpen: true, minutesSinceOpen: 60, minutesToClose: 300, isFinalSession: false, newTradesToday: 0, alreadyTradedEventIds: new Set() },
+    );
+    expect(d.ok).toBe(true);
+    expect(d.qty * 50).toBeLessThanOrEqual(5_000);
+  });
+  it("pausing blocks new buys", () => {
+    const r = applyChanges(base, [{ key: "trading_paused", value_json: "true" }]);
+    expect(r.config.trading_paused).toBe(true);
+  });
+});

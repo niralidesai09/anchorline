@@ -1,0 +1,48 @@
+// Every secret comes from environment variables. Nothing here is ever logged.
+
+export const PAPER_BASE_URL = "https://paper-api.alpaca.markets";
+export const DATA_BASE_URL = "https://data.alpaca.markets";
+
+/** The only email address allowed to change the pilot's rules, and where reports go. */
+export const KARTHIK_EMAIL = (process.env.KARTHIK_EMAIL || "squad_1@pg27.mesaschool.co").toLowerCase();
+
+function req(name: string): string {
+  const v = process.env[name];
+  if (!v || !v.trim()) throw new Error(`Missing environment variable ${name}`);
+  return v.trim();
+}
+
+export function opt(name: string, fallback = ""): string {
+  const v = process.env[name];
+  return v && v.trim() ? v.trim() : fallback;
+}
+
+/**
+ * Hard rule 1: paper endpoint only. If ALPACA_BASE_URL is set to anything other than
+ * the paper URL, the system refuses to start. There is no code path to a live endpoint.
+ */
+export function assertPaperOnly(): void {
+  const configured = opt("ALPACA_BASE_URL", PAPER_BASE_URL).replace(/\/+$/, "");
+  if (configured !== PAPER_BASE_URL) {
+    throw new Error(
+      `REFUSING TO START: ALPACA_BASE_URL is "${configured}". Only ${PAPER_BASE_URL} is allowed.`,
+    );
+  }
+}
+
+export function alpacaKeys() {
+  assertPaperOnly();
+  return { keyId: req("ALPACA_KEY_ID"), secret: req("ALPACA_SECRET_KEY") };
+}
+
+export const env = {
+  databaseUrl: () => req("DATABASE_URL"),
+  cronSecret: () => req("CRON_SECRET"),
+  sessionSecret: () => req("SESSION_SECRET"),
+  gmailUser: () => req("GMAIL_USER"),
+  gmailAppPassword: () => req("GMAIL_APP_PASSWORD").replace(/\s+/g, ""),
+  alertEmail: () => opt("ALERT_EMAIL", opt("GMAIL_USER")),
+  secUserAgent: () => `AnchorlinePilot/1.0 (${opt("SEC_CONTACT_EMAIL", opt("GMAIL_USER", "contact@example.com"))})`,
+  dailyLlmBudgetUsd: () => Number(opt("DAILY_LLM_BUDGET_USD", "5")),
+  publicUrl: () => opt("PUBLIC_URL", ""),
+};
