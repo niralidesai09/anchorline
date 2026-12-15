@@ -50,6 +50,7 @@ export const env = {
   gmailAppPassword: () => req("GMAIL_APP_PASSWORD").replace(/\s+/g, ""),
   alertEmail: () => opt("ALERT_EMAIL", opt("GMAIL_USER")),
   secUserAgent: () => `AnchorlinePilot/1.0 (${opt("SEC_CONTACT_EMAIL", opt("GMAIL_USER", "contact@example.com"))})`,
+  geminiApiKey: () => req("GEMINI_API_KEY"),
   dailyLlmBudgetUsd: () => Number(opt("DAILY_LLM_BUDGET_USD", "5")),
   publicUrl: () => opt("PUBLIC_URL", ""),
 };

@@ -50,7 +50,7 @@ Each external call was run through L6's two questions: would retrying plausibly 
 | Alpaca: close position | Transient | Up to 3 tries in the same tick, then the next minute's tick tries again. Overdue positions are closed at the first chance. |
 | Alpaca: clock or calendar | Unavailable | The tick fails closed: no buys, and an alert email goes out. Exits run on the next tick that can read the clock. |
 | News feed | Down | **No new positions.** Exits still run. |
-| Claude (triage or debate) | Error, refusal, or budget reached | The news item counts as a SKIP. No trade without a verdict. Anthropic's server-side fallback is on for refusals. |
+| Gemini (triage or debate) | Error, safety block, cut-off or invalid JSON, or budget reached | The SDK retries transient errors (3 attempts with backoff). After that, the news item counts as a SKIP. No trade without a valid verdict. |
 | Judge's evidence quote | Not found word for word in the article | SKIP (code check, not AI). |
 | Gmail: send report | Login or connection error | Up to 3 attempts, then an alert. Once Gmail accepts the report it is never re-sent. |
 | Gmail: read inbox | Error | It is retried on the next minute. Rules stay as they are; nothing loosens. |
@@ -106,7 +106,7 @@ Each test is a fixed input with a stated standard and a pass/fail assertion, and
      - the **emergency brake** `TRADING_HALT=true` in Vercel. It stops all new buys at once, and exits continue. This is the Knight Capital lesson: the brake has to be automatic, not "someone notices".
      - Karthik can **pause new buys by email**.
 5. **Do the economics work?**
-   - The cheap model (Haiku 5.5) screens everything. The expensive model (Opus 5.5) runs only on the few items that pass the free checks first: price, liquidity, freshness, not already moved, room in the rules.
+   - The cheap model (Gemini 3.5 Flash-Lite, $0.30 / $2.50 per million tokens) screens everything. The stronger model (Gemini 4 Hydrogen, $1.50 / $7.50) runs only on the few items that pass the free checks first: price, liquidity, freshness, not already moved, room in the rules.
    - A daily budget cap (default $5) stops new analysis, never exits.
    - Against a two-hour daily analyst routine, the AI cost is a few dollars a day.
 
@@ -114,7 +114,7 @@ Each test is a fixed input with a stated standard and a pass/fail assertion, and
 
 Everything is rented:
 
-- the models (Claude via API),
+- the models (Google Gemini via API),
 - the broker (Alpaca paper),
 - hosting (Vercel),
 - the database (Neon),

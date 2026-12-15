@@ -23,7 +23,7 @@ async function main() {
   } catch (e) {
     out.database = `FAILED: ${(e as Error).message.slice(0, 200)}`;
   }
-  out.anthropic = process.env.ANTHROPIC_API_KEY ? "key present" : "MISSING";
+  out.gemini = process.env.GEMINI_API_KEY ? "key present" : "MISSING";
   out.gmail = process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD ? "credentials present" : "MISSING";
   console.log(JSON.stringify(out, null, 2));
   process.exit(0);

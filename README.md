@@ -37,9 +37,9 @@ Ingest → Dedupe → Score → Debate → Risk gate → Execute → Monitor →
 
 - **Ingest** ([`news.ts`](src/lib/news.ts)): Alpaca News API (Benzinga, including press-release wires), SEC EDGAR 8-K filings (important items only, mapped to tickers), Federal Reserve, BLS and BEA releases (macro context only, never traded alone).
 - **Dedupe** ([`dedupe.ts`](src/lib/dedupe.ts)): the same stock plus a similar headline within 12 hours counts as one event. Extra reports become "corroborations" that the debate can see.
-- **Score** (Claude Haiku 5.5, cheap): rejects stale news, round-ups, rumours, opinion and price recaps. Keeps only material, upward, company-specific events.
+- **Score** (Gemini 3.5 Flash-Lite, cheap): rejects stale news, round-ups, rumours, opinion and price recaps. Keeps only material, upward, company-specific events.
 - **Pre-checks before paying for a debate**: price ≥ $5, ≥ $20M daily dollar volume, the stock has not already moved > 5% since the news, the source is trusted enough, and there is room in the rules.
-- **Debate** (Claude Opus 5.5): a bull case, then a bear case, then a judge that returns strict JSON (buy/skip, confidence, plain-English reason, expected move, exit plan). Skip is normal.
+- **Debate** (Gemini 4 Hydrogen): a bull case, then a bear case, then a judge that returns strict JSON (buy/skip, confidence, plain-English reason, expected move, exit plan). Skip is normal.
 - **Evidence check**: the judge must copy the exact words from the article that justify the buy. Code checks they appear word for word in the saved article text; a made-up or paraphrased quote means SKIP. The article text is saved with the trade, so the reason stays checkable even if the link later dies.
 - **Size**: 9% × source trust × confidence factor, never above the cap.
 - **Monitor**: each minute it checks exits, the inbox and new news.
@@ -99,7 +99,7 @@ Pages open on a phone and lead with one plain sentence. Access is checked on the
 - **Pre-market news counts as fresh from the open**, because regular-session traders have not reacted yet. The "already moved" check covers pre-market price moves.
 - **20-trade target vs quality.** The brief values ≥ 20 completed trades but says a weak trade is worse than none. The system never lowers its bar to hit the number; the dashboard shows progress toward 20.
 - **Karthik can change limits** (that is the point of the rule-change test), but only within absolute ceilings in [`config.ts`](src/lib/config.ts).
-- **Models**: Claude Haiku 5.5 for cheap triage; Claude Opus 5.5 for the debate and email parsing, with Anthropic's server-side refusal fallback enabled. A daily AI budget cap (default $5) stops new analysis, never exits.
+- **Models**: Google Gemini. `gemini-3.5-flash-lite` (Google's fastest, lowest-cost model) for cheap triage; `gemini-4-hydrogen` for the debate and email parsing. Model IDs are set by env (`GEMINI_CHEAP_MODEL`, `GEMINI_STRONG_MODEL`) and recorded on every cost row. Answers come back as JSON matching a schema and are validated again in code; a blocked, cut-off or invalid answer counts as SKIP. A daily AI budget cap (default $5) stops new analysis, never exits.
 
 ## Run it
 
