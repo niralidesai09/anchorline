@@ -4,6 +4,8 @@ Anchorline Capital, a family office managing money for 14 families, is testing w
 
 > Paper money only. This is a learning exercise and nothing here is investment advice.
 
+> Why it is built this way, in the course frameworks (outcome and kill criteria, retry table, eval table, five ship questions, rent or own): see [DESIGN.md](DESIGN.md).
+
 ## What it does, in one paragraph
 
 Every minute, the system reads company news, SEC filings and official economic releases. A cheap AI model throws out the noise. For the few items that look like real, fresh, company-specific news, a stronger AI model argues for buying, then against buying, then a judge decides "buy" or "skip". Plain code (not the AI) then checks every hard rule before any order is sent. Every buy carries a stop-loss and a take-profit, and every position is sold within three trading days. After each trade closes, the system compares the result with the S&P 500 over the same days and nudges its trust in the news source up or down. Each evening before the US open it emails Karthik a short report. Only an authenticated email from Karthik can change the rules.
@@ -20,6 +22,7 @@ All in [`src/lib/riskGate.ts`](src/lib/riskGate.ts), proven by [`tests/riskGate.
 | No stock above 10% | Buys aim for 9%; a hard cap check; drift above 10% is trimmed. |
 | Cash never below zero | Uses `cash` (not margin buying power), subtracts pending buy orders, a 2% reserve and a 1% slippage buffer. |
 | No margin, shorting, options or crypto | US equities only; a sell can never exceed shares held; closes use Alpaca's close-position call. |
+| Kill criteria | No new buys for the rest of the pilot if the portfolio falls 8% below $100k; none for the day after a 3% daily drop; `TRADING_HALT=true` in Vercel is an instant emergency brake. Exits always run. |
 | Also | Stop-loss and take-profit bracket on every buy, 3% daily loss limit, 30% sector cap, 8 new trades a day, no entries in the last 30 minutes (60 on the final day). |
 
 A 5,000-case random test checks that no approved order ever breaks the cash or 10% rules.

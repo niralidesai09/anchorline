@@ -47,6 +47,10 @@ export interface GateContext {
   isFinalSession: boolean;
   newTradesToday: number;
   alreadyTradedEventIds: Set<string>;
+  /** Portfolio value when the pilot started (default $100,000). */
+  startEquity?: number;
+  /** True when the operator has set TRADING_HALT=true. */
+  emergencyBrake?: boolean;
 }
 export interface BuyDecision {
   ok: boolean;
@@ -114,6 +118,14 @@ export function evaluateBuy(
   // --- Daily loss limit
   const dayPct = acct.lastEquity > 0 ? ((acct.equity - acct.lastEquity) / acct.lastEquity) * 100 : 0;
   add("daily_loss_limit", dayPct > -cfg.daily_loss_limit_pct, `today ${dayPct.toFixed(2)}% vs limit -${cfg.daily_loss_limit_pct}%`);
+
+  // --- Pilot kill criterion: if the portfolio falls this far below where it started, no new buys for the rest of the pilot.
+  const start = ctx.startEquity ?? 100_000;
+  const ddPct = ((acct.equity - start) / start) * 100;
+  add("pilot_drawdown_kill", ddPct > -cfg.max_drawdown_pct, `${ddPct.toFixed(2)}% since start vs kill at -${cfg.max_drawdown_pct}%`);
+
+  // --- Emergency brake: an operator env switch that stops all new buys at once (exits keep running).
+  add("emergency_brake_off", !ctx.emergencyBrake, "TRADING_HALT is not set");
 
   // --- One position per symbol (keeps the 10% cap simple and provable)
   const held = positions.some((x) => x.symbol === sym) || orders.some((o) => o.symbol === sym && o.side === "buy");

@@ -203,3 +203,21 @@ describe("config", () => {
     expect(DEFAULT_CONFIG.max_hold_days).toBe(3);
   });
 });
+
+describe("kill criterion and emergency brake", () => {
+  it("blocks new buys once the portfolio is 8% below where it started", () => {
+    const down = { ...acct, equity: 91_900, lastEquity: 92_000, cash: 91_900 };
+    const d = evaluateBuy(prop(), down, [], [], cfg, ctx({ startEquity: 100_000 }));
+    expect(d.ok).toBe(false);
+    expect(d.reasons.join(" ")).toMatch(/pilot_drawdown_kill/);
+  });
+  it("still allows buys at a smaller drawdown", () => {
+    const down = { ...acct, equity: 95_000, lastEquity: 95_500, cash: 95_000 };
+    expect(evaluateBuy(prop(), down, [], [], cfg, ctx({ startEquity: 100_000 })).ok).toBe(true);
+  });
+  it("TRADING_HALT stops every new buy", () => {
+    const d = evaluateBuy(prop(), acct, [], [], cfg, ctx({ emergencyBrake: true }));
+    expect(d.ok).toBe(false);
+    expect(d.reasons.join(" ")).toMatch(/emergency_brake_off/);
+  });
+});

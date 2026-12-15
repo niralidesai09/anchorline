@@ -208,7 +208,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       confidence: 1, sizePct: sizeFor(cfg.buy_target_pct, trust, 1), assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,
       prevDayDollarVolume: (snap?.prevDailyBar?.v || 0) * (snap?.prevDailyBar?.c || 0), premovePct: premove,
     };
-    const gctx = { now: ms.now, marketOpen: ms.marketOpen, minutesSinceOpen: ms.minutesSinceOpen, minutesToClose: ms.minutesToClose, isFinalSession: ms.isFinalSession, newTradesToday: newToday, alreadyTradedEventIds: tradedEvents };
+    const gctx = { startEquity: Number(process.env.PILOT_START_EQUITY || 100000), emergencyBrake: process.env.TRADING_HALT === "true", now: ms.now, marketOpen: ms.marketOpen, minutesSinceOpen: ms.minutesSinceOpen, minutesToClose: ms.minutesToClose, isFinalSession: ms.isFinalSession, newTradesToday: newToday, alreadyTradedEventIds: tradedEvents };
 
     // Pre-check everything except the model's judgement before paying for a debate.
     const pre = evaluateBuy(base, b.account, b.positions, b.orders, cfg, gctx);

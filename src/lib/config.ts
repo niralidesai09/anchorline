@@ -13,6 +13,7 @@ export const PilotConfigSchema = z.object({
   cash_reserve_pct: z.number().min(0).max(50), // cash we never spend
   max_sector_pct: z.number().min(1).max(100),
   daily_loss_limit_pct: z.number().min(0.5).max(20), // no new buys after this drop today
+  max_drawdown_pct: z.number().min(1).max(20), // kill criterion: no new buys for the rest of the pilot after this drop from the start
   stop_loss_pct: z.number().min(0.5).max(20),
   take_profit_pct: z.number().min(0.5).max(50),
   min_confidence: z.number().min(0).max(1),
@@ -38,6 +39,7 @@ export const DEFAULT_CONFIG: PilotConfig = {
   cash_reserve_pct: 2,
   max_sector_pct: 30,
   daily_loss_limit_pct: 3,
+  max_drawdown_pct: 8,
   stop_loss_pct: 3,
   take_profit_pct: 6,
   min_confidence: 0.6,
