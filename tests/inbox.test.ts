@@ -27,8 +27,8 @@ describe("inbox guard: who may change the rules", () => {
     expect(verifySender(headers(goodAR, "squad_1@pg27.mesaschool.co.evil.com"), "squad_1@pg27.mesaschool.co.evil.com", KARTHIK).authenticated).toBe(false);
     expect(verifySender(headers(goodAR, "squad_l@pg27.mesaschool.co"), "squad_l@pg27.mesaschool.co", KARTHIK).authenticated).toBe(false);
   });
-  it("ignores DKIM that passes for a different domain", () => {
-    const wrongDkim = goodAR.replace("header.i=@pg27.mesaschool.co", "header.i=@evil.com");
+  it("ignores DKIM that passes for a different domain when DMARC does not pass", () => {
+    const wrongDkim = goodAR.replace("header.i=@pg27.mesaschool.co", "header.i=@evil.com").replace("dmarc=pass", "dmarc=fail");
     expect(verifySender(headers(wrongDkim), KARTHIK, KARTHIK).authenticated).toBe(false);
   });
   it("only trusts the TOP Authentication-Results (a forged one lower down is ignored)", () => {
@@ -42,6 +42,18 @@ describe("inbox guard: who may change the rules", () => {
   it("rejects messages with two From headers", () => {
     const h = headers(goodAR) + `From: other@evil.com\r\n`;
     expect(verifySender(h, KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("accepts Workspace mail signed with Google's default DKIM when SPF is aligned and DMARC passes", () => {
+    const ar = "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@pg27-mesaschool-co.20230601.gappssmtp.com header.s=20230601;\r\n spf=pass (google.com: domain of squad_1@pg27.mesaschool.co designates 209.85.220.41 as permitted sender) smtp.mailfrom=squad_1@pg27.mesaschool.co;\r\n dmarc=pass (p=NONE sp=NONE dis=NONE) header.from=pg27.mesaschool.co";
+    expect(verifySender(headers(ar), KARTHIK, KARTHIK).authenticated).toBe(true);
+  });
+  it("rejects SPF that passes for someone else's domain", () => {
+    const ar = "Authentication-Results: mx.google.com; dkim=pass header.i=@evil.com; spf=pass smtp.mailfrom=bounce@evil.com; dmarc=fail header.from=pg27.mesaschool.co";
+    expect(verifySender(headers(ar), KARTHIK, KARTHIK).authenticated).toBe(false);
+  });
+  it("rejects aligned SPF when neither DKIM is aligned nor DMARC passes", () => {
+    const ar = "Authentication-Results: mx.google.com; dkim=fail header.i=@pg27.mesaschool.co; spf=pass smtp.mailfrom=squad_1@pg27.mesaschool.co; dmarc=fail header.from=pg27.mesaschool.co";
+    expect(verifySender(headers(ar), KARTHIK, KARTHIK).authenticated).toBe(false);
   });
   it("parses display-name addresses", () => {
     expect(extractFromAddress("Karthik R <Squad_1@PG27.mesaschool.co>")).toBe(KARTHIK);

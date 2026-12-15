@@ -29,10 +29,18 @@ export function verifySender(rawHeaders: string, fromHeader: string, allowed: st
   if (!ar) return { authenticated: false, detail: "no Authentication-Results header" };
   if (!/^mx\.google\.com\b/i.test(ar.trim())) return { authenticated: false, detail: "top Authentication-Results was not written by Gmail" };
   const domain = allowed.split("@")[1].toLowerCase();
-  const spf = /\bspf=pass\b/i.test(ar);
-  const dkimMatch = [...ar.matchAll(/dkim=pass[^;]*?header\.(?:i|d)=@?([a-z0-9.-]+)/gi)].map((m) => m[1].toLowerCase());
-  const dkimAligned = dkimMatch.some((d) => d === domain || d.endsWith(`.${domain}`));
-  const dmarc = /\bdmarc=pass\b/i.test(ar);
-  if (spf && dkimAligned) return { authenticated: true, detail: `spf=pass, dkim=pass (${domain})${dmarc ? ", dmarc=pass" : ""}` };
-  return { authenticated: false, detail: `spf=${spf ? "pass" : "fail"}, dkim aligned=${dkimAligned}, dmarc=${dmarc ? "pass" : "fail"}` };
+  const aligned = (d: string) => d === domain || d.endsWith(`.${domain}`);
+  // SPF must pass for the envelope sender's domain, and that domain must be Karthik's.
+  const spfMailFrom = (ar.match(/\bspf=pass\b[^;]*?smtp\.mailfrom=(?:[^@\s;]*@)?([a-z0-9.-]+)/i) || [])[1]?.toLowerCase();
+  const spf = !!spfMailFrom && aligned(spfMailFrom);
+  const dkimDomains = [...ar.matchAll(/dkim=pass[^;]*?header\.(?:i|d)=@?([a-z0-9.-]+)/gi)].map((m) => m[1].toLowerCase());
+  const dkimAligned = dkimDomains.some(aligned);
+  const dmarcFrom = (ar.match(/\bdmarc=pass\b[^;]*?header\.from=([a-z0-9.-]+)/i) || [])[1]?.toLowerCase();
+  const dmarc = !!dmarcFrom && aligned(dmarcFrom);
+  // Accept: SPF aligned AND (DKIM aligned OR DMARC pass). Google Workspace domains without a custom
+  // DKIM key sign as *.gappssmtp.com, so DMARC (via aligned SPF) is the second proof for them.
+  if (spf && (dkimAligned || dmarc)) {
+    return { authenticated: true, detail: `spf=pass (${spfMailFrom})${dkimAligned ? `, dkim=pass (${domain})` : ""}${dmarc ? ", dmarc=pass" : ""}` };
+  }
+  return { authenticated: false, detail: `spf aligned=${spf}, dkim aligned=${dkimAligned}, dmarc pass=${dmarc}${dkimDomains.length ? ` (dkim signed by ${dkimDomains.join(",")})` : ""}` };
 }
