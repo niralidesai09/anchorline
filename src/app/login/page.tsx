@@ -1,4 +1,5 @@
 import { Icon } from "../ui";
+import { currentRole } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -8,8 +9,12 @@ const VIEWS = [
   { role: "anand", title: "Mr Anand, owner", text: "The whole portfolio against the S&P 500, the best and worst trade, and whether every rule held." },
 ];
 
+const LABEL: Record<string, string> = { karthik: "Karthik's desk", family: "the family view", anand: "Mr Anand's owner view" };
+
 export default async function Login({ searchParams }: { searchParams: Promise<{ need?: string }> }) {
   const { need } = await searchParams;
+  const wanted = VIEWS.find((v) => v.role === need);
+  const role = await currentRole();
   return (
     <main className="login">
       <div className="login-card">
@@ -21,7 +26,12 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
         </span>
         <h1>A news-driven trading pilot, on paper money.</h1>
         <p className="sub">It buys US shares only on specific company news, sells within three trading days and never breaks a hard rule. Choose whose view to open.</p>
-        {need ? <p className="need">That page belongs to a different view. Pick one below.</p> : null}
+        {wanted ? (
+          <div className="signin">
+            <p>{role ? <>You are signed in to {LABEL[role]}. {LABEL[wanted.role]} needs its own sign-in.</> : <>Sign in to open {LABEL[wanted.role]}.</>}</p>
+            <a className="btn" href={`/api/auth?role=${wanted.role}`}>Open {LABEL[wanted.role]} <Icon name="arrow" size={16} /></a>
+          </div>
+        ) : null}
         <nav className="panel" aria-label="Choose a view">
           {VIEWS.map((v, i) => (
             <a key={v.role} className="choice" href={`/api/auth?role=${v.role}`} style={i ? { borderTop: "1px solid var(--line)" } : undefined}>

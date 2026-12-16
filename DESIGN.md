@@ -22,7 +22,6 @@ It is measured in the world, not in the logs:
 3. **Workflow change**: Karthik moves from doing the research to *auditing* it. He reads one email a day and changes rules by replying, instead of picking stocks. The automation-bias risk (L1, Arjun's case) is handled by making every reason checkable: the exact quoted words, the link, and a saved copy of the article.
 4. **Measurement plan**: market-adjusted return per trade, rule breaches, and missing links, all on the dashboard and in the report.
 5. **Kill criteria**: the moment any of these fires, the system stops opening positions. It still sells what it holds.
-   - The portfolio falls **8% below its starting value**: no new buys for the rest of the pilot (`pilot_drawdown_kill`).
    - It falls **3% in one day**: no new buys that day.
    - The daily AI budget is used up, or the news feed or the AI is down.
    - The operator sets `TRADING_HALT=true` (an emergency brake, see L8 below).
@@ -72,7 +71,7 @@ Each test is a fixed input with a stated standard and a pass/fail assertion, and
 | Rule-change email | Unknown key or out-of-range value (e.g. a 20% cap) → refused | Hard | 🔴 Critical |
 | Evidence | Fabricated or paraphrased quote → SKIP | Hard | 🔴 Critical |
 | Evidence | Prompt-injection text inside an article → treated as text, no effect | Hard (adversarial) | 🔴 Critical |
-| Kill criteria | 8% drawdown, or `TRADING_HALT` → no new buys | Hard | 🔴 Critical |
+| Kill criteria | 3% fall in a day, "sell everything" by email, or `TRADING_HALT` → no new buys | Hard | 🔴 Critical |
 | Buy filters | No link, reused event, non-equity, penny stock, illiquid, stale news, already moved, low confidence → refused | Hard | 🟡 High |
 | Pacing | Daily loss limit, paused, market closed, too near the close, symbol already held, sector cap → refused | Hard | 🟡 High |
 | Rule change | A valid change applies, and the gate follows it from that moment | Hard | 🟡 High |

@@ -147,6 +147,36 @@ create table if not exists reports (
 alter table reports add column if not exists attempts int not null default 0;
 alter table reports add column if not exists claimed_at timestamptz not null default now();
 
+-- Every news item the system looked at, the furthest stage it reached and why it stopped there.
+create table if not exists decisions (
+  id text primary key,                -- news event id, or dup:<hash> for a duplicate report
+  event_id text,
+  symbol text,
+  headline text not null,
+  url text not null,
+  source_key text not null,
+  published_at timestamptz not null,
+  stage text not null,                -- ingested | deduped | screened | debated | risk_gate | executed
+  outcome text not null,              -- waiting | skipped | blocked | bought
+  category text not null,             -- short machine label for the funnel: stale, duplicate, not_specific, ...
+  reason text not null,               -- one plain-English line
+  trading_date date,                  -- US (ET) session the decision belongs to
+  first_seen_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists decisions_updated on decisions(updated_at desc);
+create index if not exists decisions_date on decisions(trading_date);
+
+alter table emails add column if not exists understood text;
+alter table emails add column if not exists rules_before int;
+alter table emails add column if not exists rules_after int;
+alter table emails add column if not exists diff jsonb;
+alter table emails add column if not exists reply_text text;
+alter table emails add column if not exists reply_sent boolean;
+alter table reports add column if not exists recipient text;
+alter table reports add column if not exists last_error text;
+alter table trades add column if not exists source_trust_at_entry real;
+
 create table if not exists kv (
   k text primary key,
   v jsonb not null,

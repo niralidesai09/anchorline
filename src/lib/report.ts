@@ -3,10 +3,14 @@ import { alpaca } from "./alpaca";
 import { KARTHIK_EMAIL, env } from "./env";
 import { sendEmail, escapeHtml } from "./email";
 import { PILOT_END, PILOT_START, type MarketState } from "./market";
+import { rulesList } from "./config";
+import { funnel, funnelSentence } from "./decisions";
 
 const money = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
 const START_VALUE = Number(process.env.PILOT_START_EQUITY || 100_000);
+
+const funnelSince = (since: Date) => funnel(null, since);
 
 export async function buildReport(kind: "daily" | "final", sinceIso: string, todayIndex = -1) {
   const base = env.publicUrl();
@@ -38,9 +42,14 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string, tod
   if (!bought.length && !sold.length) {
     L.push(`QUIET SESSION: nothing was bought or sold.`);
     const f = funnel[0];
-    L.push(`Funnel: ${f.ingested} company news items read -> ${f.screened} screened by AI -> ${f.debated} debated -> ${f.judged_buy} judged BUY -> ${f.traded} traded.`);
-    L.push(`Why: the system screened ${screened[0].n} news items and none passed every check (fresh, specific, material, not already priced in, within the rules).` +
-      (skips.length ? ` Closest calls it turned down: ${skips.map((s) => `${s.symbol} (${String(s.reject_reason).replace(/^judge:\s*/, "").slice(0, 120)})`).join("; ")}.` : ""));
+    const why = await funnelSince(since);
+    if (!why.total && !f.screened) {
+      L.push(`Why: no US session has been screened since the last report (the market was closed, or the system was not yet running), so there was nothing to act on. ${screened[0].n} company news items were read and wait for the next session.`);
+    } else {
+      L.push(`Why: ${funnelSentence(why)}`);
+      L.push(`Funnel: ${f.ingested} company news items read -> ${f.screened} screened by AI -> ${f.debated} debated -> ${f.judged_buy} judged BUY -> ${f.traded} traded.`);
+      if (skips.length) L.push(`Closest calls it turned down: ${skips.map((s) => `${s.symbol} (${String(s.reject_reason).replace(/^judge:\s*/, "").slice(0, 120)})`).join("; ")}.`);
+    }
     L.push("");
   }
   if (bought.length) {
@@ -71,7 +80,9 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string, tod
     for (const t of trust) L.push(`- ${t.why}`);
     L.push("");
   }
-  L.push(`Rules in force (v${version}): max ${config.max_position_pct}% per stock, sell within ${config.max_hold_days} trading days, stop-loss ${config.stop_loss_pct}%, take-profit ${config.take_profit_pct}%, new buys ${config.trading_paused ? "PAUSED" : "allowed"}.`);
+  L.push(`RULES IN FORCE (version ${version})`);
+  for (const r of rulesList(config)) L.push(`- ${r.rule}`);
+  L.push("");
   L.push(`Cost of running the AI over this period: $${cost[0].c.toFixed(2)}.`);
   if (env.publicUrl()) L.push(`Dashboard: ${env.publicUrl()}`);
   L.push("");
@@ -92,7 +103,8 @@ export async function buildReport(kind: "daily" | "final", sinceIso: string, tod
 export async function maybeSendReport(ms: MarketState, log: string[], force = false) {
   const { hour, minute } = { hour: Number(ms.now.toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", hour12: false })) % 24, minute: ms.now.getUTCMinutes() };
   const minutesET = hour * 60 + minute;
-  const preOpen = ms.isTradingDay && ms.etDate >= PILOT_START && ms.etDate <= PILOT_END && minutesET >= 8 * 60 + 30 && minutesET <= 9 * 60 + 25;
+  // 9:00 ET = 7:30 pm IST in December. Retries until 9:25 ET, still before the 9:30 open.
+  const preOpen = ms.isTradingDay && ms.etDate >= PILOT_START && ms.etDate <= PILOT_END && minutesET >= 9 * 60 && minutesET <= 9 * 60 + 25;
   const final = ms.etDate === PILOT_END && minutesET >= 16 * 60 + 15;
   if (!force && !preOpen && !final) return;
   const key = final && !preOpen ? `final-${ms.etDate}` : ms.etDate;
@@ -111,8 +123,13 @@ export async function maybeSendReport(ms: MarketState, log: string[], force = fa
   // A delivery error (bad login, connection refused) means nothing was sent: the claim stays unsent and a later
   // tick may retry, at most 3 attempts. Once Gmail accepts it, sent_at is set and it is never sent again.
   await sql()`update reports set claimed_at = now() where report_date = ${reportDate}`;
-  await sendEmail({ to: KARTHIK_EMAIL, subject: r.subject, text: r.text, html: r.html });
-  await sql()`insert into reports (report_date, sent_at, subject, body) values (${reportDate}, now(), ${r.subject}, ${r.text})
-    on conflict (report_date) do update set sent_at = now(), subject = excluded.subject, body = excluded.body`;
+  try {
+    await sendEmail({ to: KARTHIK_EMAIL, subject: r.subject, text: r.text, html: r.html });
+  } catch (e) {
+    await sql()`update reports set last_error = ${String((e as Error)?.message || e).slice(0, 300)}, recipient = ${KARTHIK_EMAIL}, subject = ${r.subject}, body = ${r.text} where report_date = ${reportDate}`.catch(() => {});
+    throw e;
+  }
+  await sql()`insert into reports (report_date, sent_at, subject, body, recipient, last_error) values (${reportDate}, now(), ${r.subject}, ${r.text}, ${KARTHIK_EMAIL}, null)
+    on conflict (report_date) do update set sent_at = now(), subject = excluded.subject, body = excluded.body, recipient = excluded.recipient, last_error = null`;
   log.push(`report sent (${key}): ${r.subject}`);
 }

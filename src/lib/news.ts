@@ -3,6 +3,7 @@ import { env } from "./env";
 import { kvGet, kvSet, sql } from "./db";
 import { cluster, type RawItem } from "./dedupe";
 import { plainText } from "./evidence";
+import { decide, dupId } from "./decisions";
 
 const WIRES: [RegExp, string][] = [
   [/business ?wire/i, "wire:businesswire"],
@@ -143,7 +144,8 @@ export async function fetchAlpacaNews(sinceIso: string): Promise<RawItem[]> {
 }
 
 /** Ingest + dedupe. Returns how many new events were stored, and which sources failed. */
-export async function ingest(now = new Date()) {
+export async function ingest(now = new Date(), sessionDate?: string) {
+  const later = "Read. Waiting for the AI screen, which runs from 45 minutes before the US open.";
   const last = await kvGet<string>("last_ingest_at");
   const since = new Date(Math.max(now.getTime() - 3 * 3600_000, last ? new Date(last).getTime() - 10 * 60000 : 0));
   const failures: string[] = [];
@@ -162,6 +164,7 @@ export async function ingest(now = new Date()) {
   for (const e of events) {
     if (e.existingId) {
       await sql()`update news_events set corroborations = corroborations || ${sql().json(e.corroborations as never)} where id = ${e.existingId}`;
+      if (e.item.symbol) await decide({ id: dupId(e.item.url), eventId: e.existingId, symbol: e.item.symbol, headline: e.item.headline, url: e.item.url, sourceKey: e.item.sourceKey, publishedAt: e.item.publishedAt, stage: "deduped", outcome: "skipped", category: "duplicate", reason: "Same event as a report already counted, so it counts once (kept as a second source).", now, sessionDate }).catch(() => {});
       continue;
     }
     const r = await sql()`insert into news_events (id, symbol, headline, summary, content, url, source_key, published_at, corroborations, stage)
@@ -169,6 +172,10 @@ export async function ingest(now = new Date()) {
               ${sql().json(e.corroborations as never)}, ${e.item.symbol ? "new" : "context"})
       on conflict (id) do nothing returning id`;
     created += r.length;
+    if (r.length && e.item.symbol) {
+      await decide({ id: e.id, symbol: e.item.symbol, headline: e.item.headline, url: e.item.url, sourceKey: e.item.sourceKey, publishedAt: e.item.publishedAt, stage: "ingested", outcome: "waiting", category: "waiting", reason: later, now, sessionDate }).catch(() => {});
+      for (const c of e.corroborations) await decide({ id: dupId(c.url), eventId: e.id, symbol: e.item.symbol, headline: c.headline, url: c.url, sourceKey: c.sourceKey, publishedAt: e.item.publishedAt, stage: "deduped", outcome: "skipped", category: "duplicate", reason: "Same event as another report in this batch, so it counts once (kept as a second source).", now, sessionDate }).catch(() => {});
+    }
   }
   if (failures.length < 3) await kvSet("last_ingest_at", now.toISOString());
   return { fetched: items.length, created, failures, alpacaOk: results[0].status === "fulfilled" };

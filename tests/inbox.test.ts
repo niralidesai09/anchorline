@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { verifySender, extractFromAddress } from "@/lib/authCheck";
-import { applyChanges } from "@/lib/inbox";
+import { applyChanges, rulesInForce } from "@/lib/inbox";
 import { normalizeConfig } from "@/lib/config";
 import { evaluateBuy } from "@/lib/riskGate";
 
@@ -84,11 +84,11 @@ describe("rule changes become versioned config the gate reads", () => {
     expect(loosen.applied).toEqual([]);
     expect(loosen.rejected).toHaveLength(3);
     expect(loosen.config.max_position_pct).toBe(10);
-    expect(loosen.config.max_hold_days).toBe(3);
-    expect(loosen.config.buy_target_pct).toBe(9);
-    const tighten = applyChanges(base, [{ key: "max_position_pct", value_json: "6" }, { key: "max_hold_days", value_json: "2" }]);
+    expect(loosen.config.max_hold_days).toBe(base.max_hold_days);
+    expect(loosen.config.buy_target_pct).toBe(base.buy_target_pct);
+    const tighten = applyChanges(base, [{ key: "max_position_pct", value_json: "6" }, { key: "max_hold_days", value_json: "1" }]);
     expect(tighten.config.max_position_pct).toBe(6);
-    expect(tighten.config.max_hold_days).toBe(2);
+    expect(tighten.config.max_hold_days).toBe(1);
   });
   it("the gate follows the new rules immediately", () => {
     const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }]);
@@ -116,5 +116,38 @@ describe("sender must be the exact mailbox, not just the school domain", () => {
     const ar = "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@pg27.mesaschool.co;\r\n spf=pass (google.com: smtp.mailfrom=squad_1@pg27.mesaschool.co) smtp.mailfrom=attacker@evil.com;\r\n dmarc=pass header.from=pg27.mesaschool.co";
     const h = `Delivered-To: bot@gmail.com\r\n${ar}\r\nFrom: squad_1@pg27.mesaschool.co\r\nSubject: x\r\n`;
     expect(verifySender(h, "squad_1@pg27.mesaschool.co", "squad_1@pg27.mesaschool.co").authenticated).toBe(false);
+  });
+});
+
+describe("the five rule-change emails in the fix list, as the parser encodes them", () => {
+  const base = normalizeConfig({});
+  it("'no more than 5% per stock' lowers the cap and keeps buys under it", () => {
+    const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }]);
+    expect(r.config.max_position_pct).toBe(5);
+    expect(r.config.buy_target_pct).toBeLessThanOrEqual(5);
+  });
+  it("'avoid energy' excludes the sector, whatever the wording", () => {
+    const r = applyChanges(base, [{ key: "excluded_sectors", value_json: '["Oil & Gas"]' }]);
+    expect(r.config.excluded_sectors).toEqual(["energy"]);
+  });
+  it("'stop buying after Wednesday' sets a last buy date", () => {
+    const r = applyChanges(base, [{ key: "last_buy_date", value_json: '"2026-12-16"' }]);
+    expect(r.config.last_buy_date).toBe("2026-12-16");
+    expect(applyChanges(base, [{ key: "last_buy_date", value_json: '"Wednesday"' }]).rejected).toHaveLength(1);
+  });
+  it("'sell everything' sets the flag the exit planner acts on", () => {
+    const r = applyChanges(base, [{ key: "sell_everything", value_json: "true" }, { key: "trading_paused", value_json: "true" }]);
+    expect(r.config.sell_everything).toBe(true);
+    expect(r.config.trading_paused).toBe(true);
+  });
+  it("'resume buying' clears both pause and sell-everything", () => {
+    const stopped = applyChanges(base, [{ key: "sell_everything", value_json: "true" }, { key: "trading_paused", value_json: "true" }]).config;
+    const r = applyChanges(stopped, [{ key: "sell_everything", value_json: "false" }, { key: "trading_paused", value_json: "false" }]);
+    expect(r.config.sell_everything).toBe(false);
+    expect(r.config.trading_paused).toBe(false);
+  });
+  it("the emailed rules list matches the rules every view shows", () => {
+    expect(rulesInForce(base)).toContain(`about ${base.buy_target_pct}%`);
+    expect(rulesInForce(base)).not.toMatch(/for the rest of the pilot/);
   });
 });

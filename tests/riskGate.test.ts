@@ -18,7 +18,8 @@ const prop = (over: Partial<BuyProposal> = {}): BuyProposal => ({
   confidence: 0.8, sizePct: 9, assetClass: "us_equity", tradable: true,
   prevDayDollarVolume: 500_000_000, premovePct: 1, ...over,
 });
-const cfg: PilotConfig = normalizeConfig({});
+// The brief's outer limits (buys up to 9%, sold within 3 trading days); the live defaults are tighter.
+const cfg: PilotConfig = normalizeConfig({ buy_target_pct: 9, max_hold_days: 3, stop_loss_pct: 3, take_profit_pct: 6, max_open_positions: 10, max_new_trades_per_day: 8 });
 
 describe("risk gate: buys", () => {
   it("accepts a clean proposal and sizes at or under 9% of the portfolio", () => {
@@ -198,22 +199,45 @@ describe("config", () => {
   it("keeps the buy target below the cap", () => {
     expect(normalizeConfig({ max_position_pct: 5 }).buy_target_pct).toBeLessThanOrEqual(5);
   });
-  it("defaults match the brief", () => {
+  it("defaults stay inside the brief (10% cap, buys up to 9%, sold within 3 trading days)", () => {
     expect(DEFAULT_CONFIG.max_position_pct).toBe(10);
-    expect(DEFAULT_CONFIG.max_hold_days).toBe(3);
+    expect(DEFAULT_CONFIG.buy_target_pct).toBeLessThanOrEqual(5);
+    expect(DEFAULT_CONFIG.buy_target_pct).toBeGreaterThanOrEqual(4);
+    expect(DEFAULT_CONFIG.max_open_positions).toBe(12);
+    expect(DEFAULT_CONFIG.max_hold_days).toBeLessThanOrEqual(3);
+  });
+  it("twelve full-size positions never exceed the cash on hand", () => {
+    expect(DEFAULT_CONFIG.max_open_positions * DEFAULT_CONFIG.buy_target_pct + DEFAULT_CONFIG.cash_reserve_pct).toBeLessThan(100);
   });
 });
 
-describe("kill criterion and emergency brake", () => {
-  it("blocks new buys once the portfolio is 8% below where it started", () => {
+describe("safety stop, sell everything, last buy date and emergency brake", () => {
+  it("has no whole-pilot drawdown kill: a portfolio 8% down can still buy on a normal day", () => {
     const down = { ...acct, equity: 91_900, lastEquity: 92_000, cash: 91_900 };
-    const d = evaluateBuy(prop(), down, [], [], cfg, ctx({ startEquity: 100_000 }));
-    expect(d.ok).toBe(false);
-    expect(d.reasons.join(" ")).toMatch(/pilot_drawdown_kill/);
-  });
-  it("still allows buys at a smaller drawdown", () => {
-    const down = { ...acct, equity: 95_000, lastEquity: 95_500, cash: 95_000 };
     expect(evaluateBuy(prop(), down, [], [], cfg, ctx({ startEquity: 100_000 })).ok).toBe(true);
+  });
+  it("the daily safety stop blocks new buys after a 3% fall today", () => {
+    const down = { ...acct, equity: 96_000, lastEquity: 100_000, cash: 96_000 };
+    const d = evaluateBuy(prop(), down, [], [], cfg, ctx());
+    expect(d.ok).toBe(false);
+    expect(d.reasons.join(" ")).toMatch(/daily_loss_limit/);
+  });
+  it("sell everything blocks buys and closes every position at the next check", () => {
+    const pos: PositionSnapshot[] = [{ symbol: "ACME", qty: 100, marketValue: 5_000, currentPrice: 50 }, { symbol: "BETA", qty: 10, marketValue: 900, currentPrice: 90 }];
+    const trades = [{ tradeId: "t1", symbol: "ACME", entryTradingDayIndex: 0 }, { tradeId: "t2", symbol: "BETA", entryTradingDayIndex: 0 }];
+    const ex = (o = {}) => ({ todayTradingDayIndex: 0, marketOpen: true, minutesToClose: 200, isFinalSession: false, ...o });
+    const c2 = { ...cfg, sell_everything: true };
+    expect(evaluateBuy(prop(), acct, [], [], c2, ctx()).ok).toBe(false);
+    const a = planExits(trades, pos, acct, c2, ex({ minutesToClose: 300 }));
+    expect(a.map((x) => x.symbol).sort()).toEqual(pos.map((p) => p.symbol).sort());
+    expect(a.every((x) => x.kind === "close")).toBe(true);
+  });
+  it("no new buys after the last buy date (US date)", () => {
+    const c2 = { ...cfg, last_buy_date: "2026-12-16" };
+    expect(evaluateBuy(prop(), acct, [], [], c2, ctx({ etDate: "2026-12-16" })).ok).toBe(true);
+    const d = evaluateBuy(prop(), acct, [], [], c2, ctx({ etDate: "2026-12-17" }));
+    expect(d.ok).toBe(false);
+    expect(d.reasons.join(" ")).toMatch(/buy_date_allowed/);
   });
   it("TRADING_HALT stops every new buy", () => {
     const d = evaluateBuy(prop(), acct, [], [], cfg, ctx({ emergencyBrake: true }));

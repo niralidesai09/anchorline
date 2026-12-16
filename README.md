@@ -5,13 +5,13 @@ Anchorline Capital, a family office managing money for 14 families, is testing w
 > Paper money only. This is a learning exercise and nothing here is investment advice.
 
 **Live:** https://anchorline-drab.vercel.app (the login page has one-click demo access to each of the three views).
-Demo walkthrough: see [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+Demo walkthrough: see [DEMO_SCRIPT.md](DEMO_SCRIPT.md). Ideas reused from my earlier builds: [INSPIRATION.md](INSPIRATION.md).
 
 > Why it is built this way, in the course frameworks (outcome and kill criteria, retry table, eval table, five ship questions, rent or own): see [DESIGN.md](DESIGN.md).
 
 ## What it does, in one paragraph
 
-Every minute, the system reads company news, SEC filings and official economic releases. A cheap AI model throws out the noise. For the few items that look like real, fresh, company-specific news, a stronger AI model argues for buying, then against buying, then a judge decides "buy" or "skip". Plain code (not the AI) then checks every hard rule before any order is sent. Every buy carries a stop-loss and a take-profit, and every position is sold within three trading days. After each trade closes, the system compares the result with the S&P 500 over the same days and nudges its trust in the news source up or down. Each evening before the US open it emails Karthik a short report. Only an authenticated email from Karthik can change the rules.
+Every minute, the system reads company news, SEC filings and official economic releases. A cheap AI model throws out the noise. For the few items that look like real, fresh, company-specific news, a stronger AI model argues for buying, then against buying, then a judge decides "buy" or "skip". Plain code (not the AI) then checks every hard rule before any order is sent. Every buy carries a stop-loss and a take-profit, and every position is sold by the close of the next trading day (the brief allows three). After each trade closes, the system compares the result with the S&P 500 over the same days and nudges its trust in the news source up or down. Each evening before the US open it emails Karthik a short report. Only an authenticated email from Karthik can change the rules.
 
 ## The hard rules, and where they live
 
@@ -21,11 +21,11 @@ All in [`src/lib/riskGate.ts`](src/lib/riskGate.ts), proven by [`tests/riskGate.
 |---|---|
 | Paper account only | `assertPaperOnly()` refuses to start unless the endpoint is `https://paper-api.alpaca.markets`. No code path to a live endpoint exists. |
 | Every buy comes from a news event with a link | `news_link` and `event_not_reused` checks; the trade record stores headline, link, source, time. |
-| Sold within 3 trading days; nothing left after the final session | `planExits()` uses Alpaca's market calendar (handles holidays); closes 15 min before the close of the last allowed day; closes everything before the final close; overdue positions are sold at once. |
-| No stock above 10% | Buys aim for 9%; a hard cap check; drift above 10% is trimmed. |
+| Sold within 3 trading days; nothing left after the final session | `planExits()` uses Alpaca's market calendar (handles holidays). Rules v2 holds at most 2 trading days (same-day exits through the stop-loss or take-profit). Time exits fire 30 min before the close of the last allowed day; on Fri 18 Dec everything is sold 30 min before the closing bell, and no new buys start in the last hour. |
+| No stock above 10% | Buys aim for about 4.5% (up to 12 positions open, 10 new a day); a hard cap check; drift above 10% is trimmed. Email can tighten the cap, never raise it past 10%. |
 | Cash never below zero | Uses `cash` (not margin buying power), subtracts pending buy orders, a 2% reserve and a 1% slippage buffer. |
 | No margin, shorting, options or crypto | US equities only; a sell can never exceed shares held; closes use Alpaca's close-position call. |
-| Kill criteria | No new buys for the rest of the pilot if the portfolio falls 8% below $100k; none for the day after a 3% daily drop; `TRADING_HALT=true` in Vercel is an instant emergency brake. Exits always run. |
+| Safety stops | After a 3% fall in one day, no new buys for the rest of that day. "Sell everything" by email closes every position at the next check. `TRADING_HALT=true` in Vercel is an instant emergency brake. Exits always run. (An earlier 8% whole-pilot stop was not in the brief and was removed in rules v2.) |
 | Also | Stop-loss and take-profit bracket on every buy, 3% daily loss limit, 30% sector cap, 8 new trades a day, no entries in the last 30 minutes (60 on the final day). |
 
 A 5,000-case random test checks that no approved order ever breaks the cash or 10% rules.
@@ -40,14 +40,16 @@ Ingest → Dedupe → Score → Debate → Risk gate → Execute → Monitor →
 
 - **Ingest** ([`news.ts`](src/lib/news.ts)): Alpaca News API (Benzinga, including press-release wires), SEC EDGAR 8-K filings (important items only, mapped to tickers), Federal Reserve, BLS and BEA releases (macro context only, never traded alone).
 - **Dedupe** ([`dedupe.ts`](src/lib/dedupe.ts)): the same stock plus a similar headline within 12 hours counts as one event. Extra reports become "corroborations" that the debate can see.
-- **Score** (Gemini 3.5 Flash-Lite, cheap): rejects stale news, round-ups, rumours, opinion and price recaps. Keeps only material, upward, company-specific events.
+- **Stale filter** (code, free): news counts as fresh for 3 hours from when the market could first act on it (overnight news counts from the 9:30 ET open; anything older than the previous close counts from when it came out).
+- **Score** (Gemini 3.5 Flash-Lite, cheap; starts 45 min before the open): keeps specific events — earnings and guidance, material 8-Ks, FDA and regulatory decisions, M&A, buybacks, large contracts, named-firm upgrades, index inclusion. Rejects rumours, opinion, round-ups, price recaps and bad news (long-only).
+- **Decisions log** ([`decisions.ts`](src/lib/decisions.ts)): every item gets one row — stage reached (ingested, deduped, screened, debated, risk gate, executed), outcome (waiting, skipped, blocked, bought) and a one-line reason. The "Why quiet" card and the report's quiet-day sentence are counts from this table.
 - **Pre-checks before paying for a debate**: price ≥ $5, ≥ $20M daily dollar volume, the stock has not already moved > 5% since the news, the source is trusted enough, and there is room in the rules.
 - **Debate** (Gemini 4 Hydrogen): a bull case, then a bear case, then a judge that returns strict JSON (buy/skip, confidence, plain-English reason, expected move, exit plan). Skip is normal.
 - **Evidence check**: the judge must copy the exact words from the article that justify the buy. Code checks they appear word for word in the saved article text; a made-up or paraphrased quote means SKIP. The article text is saved with the trade, so the reason stays checkable even if the link later dies.
-- **Size**: 9% × source trust × confidence factor, never above the cap.
+- **Size**: 4.5% × source trust × confidence factor, never above the cap.
 - **Monitor**: each minute it checks exits, the inbox and new news.
 - **Learn** ([`learn.ts`](src/lib/learn.ts)): see below.
-- **Report** ([`report.ts`](src/lib/report.ts)): emailed 08:30–09:25 ET (about 7:00–7:55 pm IST) each pilot trading day, plus a final summary after the last close.
+- **Report** ([`report.ts`](src/lib/report.ts)): emailed at 9:00 ET (7:30 pm IST, retries until 9:25 ET) each pilot trading day, plus a final summary after the last close. Every send is logged with recipient, time and any error on the Desk view ("Reports sent").
 
 If the news feed or the AI is down, or the daily AI budget is reached, **no new positions open, but exits still run**.
 
@@ -112,7 +114,8 @@ Pages open on a phone and lead with one plain sentence. Access is checked on the
 | `GET /api/health` | anyone | JSON status of the database, broker, market calendar, email, AI and scheduler. OK/not OK only, no secrets. `200` when all pass, `503` otherwise. |
 | `GET /api/tick` | the schedulers | One run: reconcile → exits → inbox → entries → report. Needs `Authorization: Bearer <CRON_SECRET>`; returns `401` otherwise. |
 | `GET /api/auth?role=karthik\|family\|anand` | anyone | One-click demo sign-in to that view only (signed cookie). `?logout=1` signs out. |
-| `/karthik`, `/family`, `/anand` | signed in | The three dashboards. Access is checked on the server. |
+| `/karthik`, `/family`, `/anand` | signed in | The three dashboards. Access is checked on the server. Signed out, they show a one-click sign-in for that view. |
+| `/desk`, `/owner` | anyone | Redirect to `/karthik` and `/anand` (the names on the tabs). |
 | `/trades/<id>` | anyone | Read-only trace of one trade: the news, the quote, every rule check, the order and the result. |
 
 ## Tests

@@ -2,7 +2,10 @@ import { alpaca } from "./alpaca";
 import { ensureSchema, sql, currentConfig, kvGet } from "./db";
 import { PILOT_START, PILOT_END, etParts, marketState, tradingDays, dayIndex } from "./market";
 import { ABSOLUTE_LIMITS } from "./config";
-import { opt } from "./env";
+import { opt, KARTHIK_EMAIL } from "./env";
+import { funnel, funnelSentence } from "./decisions";
+import { DEFAULT_TRUST } from "./learn";
+import type { MarketState } from "./market";
 
 export const START_EQUITY = Number(opt("PILOT_START_EQUITY", "100000"));
 
@@ -32,9 +35,17 @@ export async function overview() {
   spyNow = (spySnap as Record<string, { latestTrade?: { p: number } }>)["SPY"]?.latestTrade?.p ?? null;
   const spyStart = spyBars.length ? spyBars[0].o : null;
   const spyPct = spyStart && spyNow ? ((spyNow - spyStart) / spyStart) * 100 : null;
+  // The S&P 500 (SPY) as if the $100,000 had been put in it at the pilot's first open: the benchmark line on the chart.
+  const spySeries: Point[] = [];
+  if (spyStart) {
+    spySeries.push({ t: startMs, v: START_EQUITY });
+    for (const b of spyBars) spySeries.push({ t: new Date(b.t).getTime() + 6.5 * 3600_000, v: START_EQUITY * (b.c / spyStart) });
+    if (spyNow) spySeries.push({ t: Date.now(), v: START_EQUITY * (spyNow / spyStart) });
+  }
+  if (series.length < 2) series.unshift({ t: startMs, v: START_EQUITY });
 
   return {
-    equity, lastEquity, cash: Number(acct.cash),
+    equity, lastEquity, cash: Number(acct.cash), spySeries, startMs,
     dayChange: equity - lastEquity, dayPct: lastEquity ? ((equity - lastEquity) / lastEquity) * 100 : 0,
     totalChange: equity - START_EQUITY, totalPct: ((equity - START_EQUITY) / START_EQUITY) * 100,
     spyPct, series, positions,
@@ -55,9 +66,65 @@ export async function tradeStats() {
     bestTrade: { symbol: string; return_pct: number; pnl: number } | null; worstTrade: { symbol: string; return_pct: number; pnl: number } | null;
   };
 }
-export async function skippedIdeas() {
-  return sql()`select symbol, headline, url, source_key, reject_reason, first_seen_at from news_events
-    where stage = 'skipped' order by first_seen_at desc limit 25`;
+/** The decisions log, newest first, optionally filtered by a search word (ticker, headline, source or reason). */
+export async function decisionsLog(q = "", limit = 40) {
+  const like = `%${q.trim().slice(0, 60)}%`;
+  return q.trim()
+    ? sql()`select * from decisions where outcome <> 'waiting' and (symbol ilike ${like} or headline ilike ${like} or reason ilike ${like} or source_key ilike ${like} or category ilike ${like})
+        order by updated_at desc limit ${limit}`
+    : sql()`select * from decisions where outcome <> 'waiting' order by updated_at desc limit ${limit}`;
+}
+
+/** "Why quiet": the current session's funnel, or the last session that had any decisions. */
+export async function quietSummary(ms: MarketState) {
+  let f = await funnel(ms.sessionDate);
+  let date = ms.sessionDate;
+  if (!f.total) {
+    const [r] = await sql()`select trading_date::text as d from decisions where trading_date < ${ms.sessionDate} order by trading_date desc limit 1`;
+    if (r) { date = r.d; f = await funnel(date); }
+  }
+  const [w] = await sql()`select count(*)::int as n from decisions where outcome = 'waiting'`;
+  return { date, ...f, sentence: funnelSentence(f), waiting: w.n as number };
+}
+
+/** Completed-trade pace against the 20-trade target, from real numbers. */
+export function pace(closed: number, open: number, ms: MarketState) {
+  const need = Math.max(0, 20 - closed);
+  const left = ms.sessionsLeft;
+  const perSession = left ? Math.ceil(need / left) : need;
+  return { need, left, perSession, open, done: need === 0 };
+}
+
+export function marketStrip(ms: MarketState) {
+  const IST = (d: Date) => d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  const span = (ms_: number) => { const m = Math.max(0, Math.round(ms_ / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+  const open = ms.marketOpen;
+  const reportAt = new Date(ms.nextOpen.getTime() - 30 * 60_000);
+  return {
+    open,
+    status: open ? `open, closes in ${span(ms.closeAt!.getTime() - ms.now.getTime())} (${IST(ms.closeAt!)} IST)` : `closed, opens in ${span(ms.nextOpen.getTime() - ms.now.getTime())} (${IST(ms.nextOpen)} IST)`,
+    report: ms.pilotOver ? "Final summary sent after the last close" : `${IST(reportAt)} IST, before the next open`,
+    sessionsLeft: ms.sessionsLeft,
+    pilotOver: ms.pilotOver,
+  };
+}
+
+/** Sources the system has read lately, with their trust (×100) and the latest change and its reason. */
+export async function trustBoard() {
+  const seen = await sql()`select source_key, count(*)::int as n from news_events where symbol is not null and first_seen_at > now() - interval '5 days' group by 1 order by 2 desc limit 8`;
+  const rows = await sql()`select * from source_trust`;
+  const changes = await sql()`select distinct on (source_key) source_key, old_trust, new_trust, why, created_at from trust_changes order by source_key, id desc`;
+  const keys = [...new Set([...rows.map((r) => r.source_key as string), ...seen.map((r) => r.source_key as string)])];
+  return keys.map((k) => {
+    const r = rows.find((x) => x.source_key === k);
+    const c = changes.find((x) => x.source_key === k);
+    return {
+      source: k, items: seen.find((x) => x.source_key === k)?.n ?? 0,
+      trust: Math.round((r ? Number(r.trust) : DEFAULT_TRUST[k] ?? 0.8) * 100),
+      trades: r ? Number(r.trades) : 0, wins: r ? Number(r.wins) : 0,
+      change: c ? { from: Math.round(Number(c.old_trust) * 100), to: Math.round(Number(c.new_trust) * 100), why: c.why as string, at: c.created_at } : null,
+    };
+  }).sort((a, b) => b.trust - a.trust);
 }
 export async function trustScores() {
   return sql()`select * from source_trust order by trust desc`;
@@ -68,21 +135,42 @@ export async function trustHistory() {
 export async function ruleHistory() {
   return sql()`select version, change_summary, changed_by, created_at, config from config_versions order by version desc limit 20`;
 }
-export async function emailLog() {
-  return sql()`select from_addr, subject, received_at, authenticated, auth_detail, classification, action_taken from emails order by processed_at desc limit 20`;
+/** Karthik's verified emails in full; everything else only as counts (no addresses). */
+export async function inboxSummary() {
+  const karthik = await sql()`select message_id, subject, received_at, classification, action_taken, understood, rules_before, rules_after, diff, reply_text, reply_sent, body_excerpt
+    from emails where authenticated order by received_at desc limit 15`;
+  const [o] = await sql()`select count(*) filter (where not authenticated and lower(from_addr) = lower(${KARTHIK_EMAIL}))::int as spoofed,
+    count(*) filter (where not authenticated and lower(coalesce(from_addr,'')) <> lower(${KARTHIK_EMAIL}))::int as others from emails`;
+  return { karthik, spoofed: o.spoofed as number, others: o.others as number };
+}
+export async function reportsLog() {
+  return sql()`select report_date::text as report_date, sent_at, subject, body, recipient, attempts, last_error from reports
+    where subject <> 'claimed' or sent_at is not null or last_error is not null order by report_date desc limit 10`;
 }
 export async function costByDay() {
   return sql()`select day::text as day, sum(cost_usd)::float as usd, count(*)::int as calls from llm_usage group by day order by day desc limit 14`;
 }
+export async function costSummary(closed: number) {
+  const [t] = await sql()`select coalesce(sum(cost_usd),0)::float as total, count(*)::int as calls from llm_usage`;
+  const [today] = await sql()`select coalesce(sum(cost_usd),0)::float as usd from llm_usage where day = ${etParts(new Date()).date}`;
+  const stages = await sql()`select purpose, sum(cost_usd)::float as usd, count(*)::int as calls from llm_usage group by 1 order by 2 desc`;
+  const words: Record<string, string> = { triage: "AI news screen", debate_bull: "debate: case for", debate_bear: "debate: case against", debate_judge: "debate: judge", inbox_parse: "reading Karthik's emails" };
+  return {
+    total: t.total as number, calls: t.calls as number, today: today.usd as number, cap: Number(process.env.DAILY_LLM_BUDGET_USD || 5),
+    perTrade: closed ? (t.total as number) / closed : null,
+    stages: stages.map((s) => ({ stage: words[s.purpose as string] || (s.purpose as string), usd: s.usd as number, calls: s.calls as number })),
+  };
+}
 export async function systemStatus() {
   const hb = await kvGet<{ at: string; ok: boolean; summary: string }>("heartbeat");
-  const runs = await sql()`select started_at, finished_at, ok, summary, error from runs order by id desc limit 8`;
+  const runs = await sql()`select started_at, finished_at, ok, summary, error from runs order by id desc limit 30`;
+  const [day] = await sql()`select count(*)::int as n, count(*) filter (where ok = false)::int as bad from runs where started_at > now() - interval '24 hours'`;
   const { version, config } = await currentConfig();
-  return { heartbeat: hb, runs, version, config };
+  return { heartbeat: hb, runs, version, config, runs24: day.n as number, errors24: day.bad as number };
 }
 
 /** Counts the "Rules respected" badge is based on, checked from broker data, not from our own claims. */
-export interface BoardItem { label: string; value: string; level: "ok" | "warn" | "bad" }
+export interface BoardItem { label: string; value: string; level: "ok" | "bad" }
 
 export async function rulesCheck() {
   const issues: string[] = [];
@@ -117,20 +205,17 @@ export async function rulesCheck() {
   if (positions.length && etParts(new Date()).date > PILOT_END) issues.push("positions still open after the final session");
   const done = await sql()`select count(*)::int as n from trades where status = 'closed'`;
   const board: BoardItem[] = [
-    { label: "Largest stock", value: `${largest.toFixed(1)}% of ${cap}% cap`, level: largest > cap ? "bad" : largest > cap - 0.5 ? "warn" : "ok" },
-    { label: "Cash", value: Number(acct.cash) >= 0 ? "Never below $0 ✓" : "Below $0", level: Number(acct.cash) >= 0 ? "ok" : "bad" },
-    { label: "Oldest position", value: oldestDay ? `Day ${oldestDay} of ${holdCap}` : "None open", level: oldestDay > holdCap ? "bad" : oldestDay === holdCap ? "warn" : "ok" },
-    { label: "Completed trades held too long", value: String(overHeld.length), level: overHeld.length ? "bad" : "ok" },
-    { label: "Trades missing a news link", value: String(unexplained[0].n), level: unexplained[0].n ? "bad" : "ok" },
-    { label: "Completed trades", value: `${done[0].n} of 20 target`, level: done[0].n >= 20 ? "ok" : "warn" },
+    { label: "Largest stock", value: `${largest.toFixed(1)}% of the portfolio (cap ${cap}%)`, level: largest > cap ? "bad" : "ok" },
+    { label: "Cash", value: Number(acct.cash) >= 0 ? `${Number(acct.cash) >= 0 ? "$" + Math.round(Number(acct.cash)).toLocaleString("en-US") : ""}, never below $0` : "Below $0", level: Number(acct.cash) >= 0 ? "ok" : "bad" },
+    { label: "Short positions", value: positions.some((p) => Number(p.qty) < 0) ? "Found" : "None", level: positions.some((p) => Number(p.qty) < 0) ? "bad" : "ok" },
+    { label: "Oldest position", value: oldestDay ? `Day ${oldestDay} of at most ${holdCap}` : "None open", level: oldestDay > holdCap ? "bad" : "ok" },
+    { label: "Completed trades held too long", value: overHeld.length ? String(overHeld.length) : "None", level: overHeld.length ? "bad" : "ok" },
+    { label: "Trades without a news link", value: unexplained[0].n ? String(unexplained[0].n) : "None", level: unexplained[0].n ? "bad" : "ok" },
   ];
-  if (cfgRead) {
-    const tight = cfgRead.no_shorting && Number(cfgRead.max_margin_multiplier) === 1;
-    board.push({
-      label: "Broker settings",
-      value: tight ? "Borrowing off, shorting off" : `Broker allows ${cfgRead.max_margin_multiplier}× borrowing${cfgRead.no_shorting ? "" : " and shorting"}; the system uses cash only and never shorts`,
-      level: tight ? "ok" : "warn",
-    });
-  }
-  return { ok: issues.length === 0, issues, board };
+  const broker = cfgRead
+    ? cfgRead.no_shorting && Number(cfgRead.max_margin_multiplier) === 1
+      ? "The paper account itself has borrowing and shorting switched off."
+      : `The paper account allows ${cfgRead.max_margin_multiplier}× margin${cfgRead.no_shorting ? "" : " and shorting"}; the system is locked to cash only and never sells what it does not hold.`
+    : null;
+  return { ok: issues.length === 0, issues, board, broker, completed: done[0].n as number };
 }

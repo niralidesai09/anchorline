@@ -58,6 +58,21 @@ export interface MarketState {
   inPilot: boolean;
   pilotOver: boolean;
   nextOpen: Date;
+  /** Close of the previous trading day: news after it is "overnight" news the market has not traded on yet. */
+  prevCloseAt: Date | null;
+  /** The US session decisions belong to: today while it is open or still to come, otherwise the next one. */
+  sessionDate: string;
+  /** Pilot sessions not yet finished, counting today's if it has not closed. */
+  sessionsLeft: number;
+}
+
+/**
+ * When the market could first act on a piece of news. News from after the previous close counts
+ * from today's open (the market had no chance to react yet); anything older counts from when it came out.
+ */
+export function effectivePublished(published: Date, ms: Pick<MarketState, "openAt" | "prevCloseAt">): Date {
+  if (ms.openAt && published < ms.openAt && (!ms.prevCloseAt || published >= ms.prevCloseAt)) return ms.openAt;
+  return published;
 }
 
 export async function marketState(now = new Date()): Promise<MarketState> {
@@ -68,6 +83,11 @@ export async function marketState(now = new Date()): Promise<MarketState> {
   const closeAt = today ? etDateTime(today.date, today.close) : null;
   const pilotDays = days.filter((d) => d.date >= PILOT_START && d.date <= PILOT_END);
   const finalDay = pilotDays[pilotDays.length - 1]?.date;
+  const prev = days.filter((d) => d.date < etDate).at(-1);
+  const prevCloseAt = prev ? etDateTime(prev.date, prev.close) : null;
+  const beforeClose = !!today && !!closeAt && now < closeAt;
+  const sessionDate = beforeClose ? etDate : etParts(new Date(clock.next_open)).date;
+  const sessionsLeft = pilotDays.filter((d) => d.date > etDate || (d.date === etDate && beforeClose)).length;
   return {
     now,
     etDate,
@@ -82,5 +102,8 @@ export async function marketState(now = new Date()): Promise<MarketState> {
     inPilot: etDate >= PILOT_START && etDate <= PILOT_END,
     pilotOver: etDate > PILOT_END,
     nextOpen: new Date(clock.next_open),
+    prevCloseAt,
+    sessionDate,
+    sessionsLeft,
   };
 }

@@ -52,8 +52,10 @@ export interface GateContext {
   isFinalSession: boolean;
   newTradesToday: number;
   alreadyTradedEventIds: Set<string>;
-  /** Portfolio value when the pilot started (default $100,000). */
+  /** Portfolio value when the pilot started (default $100,000). Shown in reports; no rule uses it. */
   startEquity?: number;
+  /** Today's US (ET) date, for "no new buys after <date>". */
+  etDate?: string;
   /** True when the operator has set TRADING_HALT=true. */
   emergencyBrake?: boolean;
 }
@@ -113,7 +115,8 @@ export function evaluateBuy(
   add("fresh_news", ageMin >= -5 && ageMin <= cfg.max_news_age_minutes, `news age ${Math.round(ageMin)} min`);
 
   // --- Timing and pacing
-  add("not_paused", !cfg.trading_paused, "new buys are not paused");
+  add("not_paused", !cfg.trading_paused && !cfg.sell_everything, cfg.sell_everything ? "sell-everything is in force" : "new buys are not paused");
+  add("buy_date_allowed", !cfg.last_buy_date || !ctx.etDate || ctx.etDate <= cfg.last_buy_date, `today ${ctx.etDate ?? "?"}, last buy date ${cfg.last_buy_date ?? "none"}`);
   add("market_open", ctx.marketOpen && ctx.minutesSinceOpen >= 5, `open=${ctx.marketOpen}, ${ctx.minutesSinceOpen} min since open`);
   const lastEntry = ctx.isFinalSession ? Math.max(cfg.no_entry_last_minutes, 60) : cfg.no_entry_last_minutes;
   add("entry_window", ctx.minutesToClose >= lastEntry, `${ctx.minutesToClose} min to close (need ${lastEntry})`);
@@ -123,11 +126,6 @@ export function evaluateBuy(
   // --- Daily loss limit
   const dayPct = acct.lastEquity > 0 ? ((acct.equity - acct.lastEquity) / acct.lastEquity) * 100 : 0;
   add("daily_loss_limit", dayPct > -cfg.daily_loss_limit_pct, `today ${dayPct.toFixed(2)}% vs limit -${cfg.daily_loss_limit_pct}%`);
-
-  // --- Pilot kill criterion: if the portfolio falls this far below where it started, no new buys for the rest of the pilot.
-  const start = ctx.startEquity ?? 100_000;
-  const ddPct = ((acct.equity - start) / start) * 100;
-  add("pilot_drawdown_kill", ddPct > -cfg.max_drawdown_pct, `${ddPct.toFixed(2)}% since start vs kill at -${cfg.max_drawdown_pct}%`);
 
   // --- Emergency brake: an operator env switch that stops all new buys at once (exits keep running).
   add("emergency_brake_off", !ctx.emergencyBrake, "TRADING_HALT is not set");
@@ -211,6 +209,10 @@ export function planExits(
     // A position we cannot explain (no trade record) is closed: every position must come from news.
     if (!t) {
       actions.push({ kind: "close", symbol: pos.symbol, reason: "position has no matching news trade record" });
+      continue;
+    }
+    if (cfg.sell_everything) {
+      actions.push({ kind: "close", symbol: pos.symbol, reason: "Karthik asked to sell everything" });
       continue;
     }
     const lastAllowedDay = t.entryTradingDayIndex + holdDays(cfg) - 1;
