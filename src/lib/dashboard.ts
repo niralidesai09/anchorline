@@ -32,7 +32,10 @@ export async function overview() {
 
   let spyNow: number | null = null;
   const spySnap = await alpaca.snapshots(["SPY"]).catch(() => ({} as Record<string, never>));
-  spyNow = (spySnap as Record<string, { latestTrade?: { p: number } }>)["SPY"]?.latestTrade?.p ?? null;
+  const spyS = (spySnap as Record<string, { latestTrade?: { p: number }; prevDailyBar?: { c: number } }>)["SPY"];
+  spyNow = spyS?.latestTrade?.p ?? null;
+  const spyPrev = spyS?.prevDailyBar?.c ?? null;
+  const spyDayPct = spyNow && spyPrev ? ((spyNow - spyPrev) / spyPrev) * 100 : null;
   const spyStart = spyBars.length ? spyBars[0].o : null;
   const spyPct = spyStart && spyNow ? ((spyNow - spyStart) / spyStart) * 100 : null;
   // The S&P 500 (SPY) as if the $100,000 had been put in it at the pilot's first open: the benchmark line on the chart.
@@ -45,7 +48,7 @@ export async function overview() {
   if (series.length < 2) series.unshift({ t: startMs, v: START_EQUITY });
 
   return {
-    equity, lastEquity, cash: Number(acct.cash), spySeries, startMs,
+    equity, lastEquity, cash: Number(acct.cash), spySeries, startMs, spyNow, spyDayPct,
     dayChange: equity - lastEquity, dayPct: lastEquity ? ((equity - lastEquity) / lastEquity) * 100 : 0,
     totalChange: equity - START_EQUITY, totalPct: ((equity - START_EQUITY) / START_EQUITY) * 100,
     spyPct, series, positions,
@@ -218,4 +221,49 @@ export async function rulesCheck() {
       : `The paper account allows ${cfgRead.max_margin_multiplier}× margin${cfgRead.no_shorting ? "" : " and shorting"}; the system is locked to cash only and never sells what it does not hold.`
     : null;
   return { ok: issues.length === 0, issues, board, broker, completed: done[0].n as number };
+}
+
+
+/** Company news read per hour over the last 24 hours (real counts from the ingest table), oldest first. */
+export async function newsFlow() {
+  const rows = await sql()`select date_trunc('hour', first_seen_at) as h, count(*)::int as n from news_events
+    where symbol is not null and first_seen_at > now() - interval '24 hours' group by 1`;
+  const now = new Date(); now.setUTCMinutes(0, 0, 0);
+  const out: { label: string; value: number; t: number }[] = [];
+  for (let i = 23; i >= 0; i--) {
+    const t = now.getTime() - i * 3600_000;
+    const r = rows.find((x) => new Date(x.h).getTime() === t);
+    out.push({ t, value: r ? (r.n as number) : 0, label: new Date(t).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: true }).replace(" ", "").toLowerCase() });
+  }
+  return out;
+}
+
+/** Money split (invested by sector, cash) from live broker positions and the sectors recorded at entry. */
+export async function exposure(positions: { symbol: string; market_value: string }[], cash: number, equity: number) {
+  const sectors = await sql()`select symbol, sector from trades where status in ('open','submitted')`;
+  const by = new Map<string, number>();
+  for (const p of positions) {
+    const sec = (sectors.find((r) => r.symbol === p.symbol)?.sector as string) || "unknown";
+    by.set(sec, (by.get(sec) || 0) + Number(p.market_value));
+  }
+  const invested = [...by.values()].reduce((a, b) => a + b, 0);
+  return {
+    invested, cash, equity,
+    sectors: [...by.entries()].sort((a, b) => b[1] - a[1]).map(([sector, value]) => ({ sector, value, pct: equity ? (value / equity) * 100 : 0 })),
+  };
+}
+
+/** The status line across the top of every view. */
+export function tickerItems(ov: { spyNow: number | null; spyDayPct: number | null }, ms: MarketState, version: number, heartbeatAt?: string) {
+  const day = ms.pilotOver ? ms.pilotTotal : Math.max(1, ms.pilotTotal - ms.sessionsLeft + 1);
+  const mk = marketStrip(ms);
+  const mins = heartbeatAt ? Math.round((Date.now() - new Date(heartbeatAt).getTime()) / 60000) : null;
+  return [
+    { k: "S&P 500 (SPY)", v: ov.spyNow ? `$${ov.spyNow.toFixed(2)}` : "—", d: ov.spyDayPct },
+    { k: "US market", v: mk.open ? "Open" : "Closed", s: mk.status.replace(/^(open|closed), /, "") },
+    { k: "Pilot", v: ms.pilotOver ? "Ended" : `Session ${day} of ${ms.pilotTotal}`, s: "14-18 Dec" },
+    { k: "Next report", v: mk.report.replace(", before the next open", "") },
+    { k: "Rules", v: `v${version}` },
+    { k: "Last run", v: mins === null ? "never" : mins < 1 ? "just now" : `${mins} min ago`, ok: mins !== null && mins < 5 },
+  ];
 }

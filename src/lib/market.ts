@@ -64,6 +64,8 @@ export interface MarketState {
   sessionDate: string;
   /** Pilot sessions not yet finished, counting today's if it has not closed. */
   sessionsLeft: number;
+  /** Number of US sessions in the pilot window (5 for 14-18 Dec). */
+  pilotTotal: number;
 }
 
 /**
@@ -105,5 +107,6 @@ export async function marketState(now = new Date()): Promise<MarketState> {
     prevCloseAt,
     sessionDate,
     sessionsLeft,
+    pilotTotal: pilotDays.length,
   };
 }
