@@ -112,7 +112,7 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
         <Section title="Every trade" aside={`${trades.length} so far · times in IST`}>
           <div className="panel">
             {trades.length === 0 ? (
-              <Empty title="No trades yet.">The system buys only when a specific, fresh news event passes every check. The decisions log below shows what it looked at and why it passed.</Empty>
+              <Empty title="No trades yet.">The system buys only when a specific, fresh news event passes every check. The decisions log below shows every item it looked at and why it did not buy.</Empty>
             ) : (
               <table className="trades">
                 <thead><tr><th>Stock</th><th>Side</th><th className="n">Entry</th><th className="n">Exit</th><th className="n">Size</th><th className="n">Result</th><th className="n">vs S&P 500</th><th className="n">Days held</th><th>Exit reason</th></tr></thead>

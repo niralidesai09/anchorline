@@ -71,7 +71,7 @@ export function gateCategory(reasons: string[]): { category: string; words: stri
 export async function funnel(tradingDate: string | null, since?: Date) {
   const rows = since
     ? await sql()`select category, outcome, count(*)::int as n from decisions where updated_at >= ${since} and outcome <> 'waiting' group by 1, 2`
-    : await sql()`select category, outcome, count(*)::int as n from decisions where trading_date = ${tradingDate} group by 1, 2`;
+    : await sql()`select category, outcome, count(*)::int as n from decisions where trading_date = ${tradingDate} and outcome <> 'waiting' group by 1, 2`;
   const total = rows.reduce((s, r) => s + (r.n as number), 0);
   const bought = rows.filter((r) => r.outcome === "bought").reduce((s, r) => s + (r.n as number), 0);
   const byCat = new Map<string, number>();
