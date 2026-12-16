@@ -50,7 +50,7 @@ export default async function Family() {
       : `The US market opens ${nextOpenIST} (India time). Any single buy is about ${cfg.buy_target_pct}% of the pilot, so about ${usd(oneBuy)} of your share, and it is sold within ${cfg.max_hold_days} trading days.`;
 
   // The 14 sample families: Family 3 in the accent colour, the others in quiet steps of blue-grey.
-  const shades = ["#2f3d4d", "#3a4a5c", "#45566a"];
+  const shades = ["var(--muted-1)", "var(--muted-2)", "var(--muted-3)"];
   const parts = FAMILIES.map((f, i) => ({ label: f.name, value: f.pct, color: f.id === SAMPLE_FAMILY.id ? "var(--accent)" : shades[i % 3], note: `${f.pct}%` }));
 
   return (
@@ -72,7 +72,7 @@ export default async function Family() {
         <Panel span={4} title="Who owns the pilot" aside="sample split, 14 families = 100%">
           <Donut label="Sample ownership of the pilot" center={`${SAMPLE_FAMILY.pct}%`} sub="your family" size={140}
             parts={parts}
-            legend={[{ ...parts[SAMPLE_FAMILY.id - 1], label: `${SAMPLE_FAMILY.name} (you)` }, { label: "The other 13 families", value: 100 - SAMPLE_FAMILY.pct, color: "#3a4a5c", note: `${100 - SAMPLE_FAMILY.pct}%` }]} />
+            legend={[{ ...parts[SAMPLE_FAMILY.id - 1], label: `${SAMPLE_FAMILY.name} (you)` }, { label: "The other 13 families", value: 100 - SAMPLE_FAMILY.pct, color: "var(--muted-2)", note: `${100 - SAMPLE_FAMILY.pct}%` }]} />
           <p className="big-note">You share {SAMPLE_FAMILY.pct}% of every gain and every loss.</p>
         </Panel>
 

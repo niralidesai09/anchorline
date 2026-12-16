@@ -21,7 +21,7 @@ const EMAIL_STATE: Record<string, string> = {
   rule_change: "Rules changed", ambiguous: "Asked to clarify", rejected: "Refused", no_change: "Answered",
   unreadable: "Asked to resend", stale: "Too old to act on",
 };
-const SECTOR_COLORS = ["var(--c-blue)", "var(--c-violet)", "var(--c-cyan)", "var(--c-pink)", "var(--up)", "#7d8cff", "#5fd0b5"];
+const SECTOR_COLORS = ["var(--c-blue)", "var(--c-violet)", "var(--c-cyan)", "var(--c-pink)", "var(--up)", "var(--c-indigo)", "var(--c-teal)"];
 
 export default async function Karthik({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const role = await requireView("karthik");

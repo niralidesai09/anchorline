@@ -2,6 +2,7 @@
    Every chart is plain SVG drawn from real numbers; green and red always come with a sign or a word. */
 import type { Role } from "@/lib/session";
 import { Icon, pctS, usd } from "./ui";
+import { ThemeToggle } from "./theme";
 
 const RAIL: Record<Role, { id: Role; label: string; sub: string; d: string }[]> = {
   karthik: [
@@ -40,6 +41,7 @@ export function Shell({ role, on, ticker, children }: { role: Role; on: Role; ti
             </a>
           ))}
         </nav>
+        <ThemeToggle />
         <a className="rail-out" href="/api/auth?logout=1"><Icon name="out" size={16} />Sign out</a>
       </aside>
       <div className="stage">
@@ -50,6 +52,7 @@ export function Shell({ role, on, ticker, children }: { role: Role; on: Role; ti
               {RAIL[role].map((v) => <a key={v.id} href={`/${v.id}`} aria-current={v.id === on ? "page" : undefined}>{v.label}</a>)}
             </nav>
           ) : null}
+          <ThemeToggle className="only-phone" />
           <a className="signout only-phone" href="/api/auth?logout=1" aria-label="Sign out"><Icon name="out" size={17} /></a>
           {ticker ? (
             <div className="ticker-line" aria-label="Status">
