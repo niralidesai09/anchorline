@@ -604,11 +604,10 @@ details.drawer[open] > summary { margin-bottom: 10px; }
 .hsec-h p { margin: 0; color: var(--text-2); }
 .views { display: grid; gap: 14px; }
 .view { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--shadow); position: relative; overflow: hidden; }
-.view::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--accent); }
-.view.v-family::before { background: var(--c-violet); }
-.view.v-anand::before { background: var(--c-blue); }
 .view-top { display: flex; justify-content: space-between; align-items: center; }
-.vnum { font-family: var(--mono); font-size: 13px; color: var(--text-3); }
+.vnum { font-family: var(--mono); font-size: 13px; font-weight: 650; color: var(--accent); }
+.v-family .vnum { color: var(--c-violet); }
+.v-anand .vnum { color: var(--c-blue); }
 .view .tag { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: var(--raised); color: var(--text-2); }
 .view h3 { margin: 4px 0 0; font-size: 1.45rem; letter-spacing: -0.02em; font-weight: 660; }
 .vwho { font-size: 13px; color: var(--text-3); }
