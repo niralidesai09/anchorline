@@ -18,7 +18,13 @@ let r = await get("/login");
 check("login page opens without a password", r.status === 200, `${r.status}, ${Date.now() - t} ms`);
 check("login page loads in under 3 s", Date.now() - t < 3000);
 r = await get("/");
-check("home sends visitors to login", r.status >= 300 && r.status < 400 && (r.headers.get("location") || "").includes("/login"));
+const home = r.status === 200 ? await r.text() : "";
+check("home page opens without signing in", r.status === 200 && home.includes("What's where"));
+check("home page shows no balance or address", !/\$(?!100,000)\d{1,3}(,\d{3})+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/.test(home.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ")));
+r = await get("/api/pulse");
+check("live pulse answers without signing in", r.status === 200);
+r = await get("/api/live");
+check("live holdings refused without a session", r.status === 401);
 
 // 2. Server-side access control
 for (const view of ["karthik", "family", "anand"]) {

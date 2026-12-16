@@ -4,6 +4,8 @@ import { marketState } from "@/lib/market";
 import { rulesList } from "@/lib/config";
 import { ValueChart, NotConnected, RulesHeld, RulesList, Change, usd, pctS } from "../ui";
 import { Shell, Lede, Grid, Panel, Kpi, Donut, Gauge, Delta } from "../kit";
+import { LiveHoldings } from "../live";
+import { liveBook } from "@/lib/live";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // room for the backup run started after the page is sent
@@ -13,11 +15,12 @@ export default async function Anand() {
   let d;
   try {
     const [ov, stats, rules, status, ms] = await Promise.all([overview(), tradeStats(), rulesCheck(), systemStatus(), marketState()]);
-    d = { ov, stats, rules, status, ms, exp: await exposure(ov.positions, ov.cash, ov.equity) };
+    const [exp, book] = await Promise.all([exposure(ov.positions, ov.cash, ov.equity), liveBook()]);
+    d = { ov, stats, rules, status, ms, exp, book };
   } catch (e) {
     return <Shell role={role} on="anand"><NotConnected error={String((e as Error).message)} /></Shell>;
   }
-  const { ov, stats, rules, status, ms, exp } = d;
+  const { ov, stats, rules, status, ms, exp, book } = d;
   const hasTraded = stats.closed + stats.open > 0;
   // One benchmark, one start: the S&P 500 (SPY) from the open of the first pilot session, Mon 14 Dec.
   const vs = ov.spyPct !== null ? ov.totalPct - ov.spyPct : null;
@@ -48,6 +51,8 @@ export default async function Anand() {
           <RulesHeld ok={rules.ok} issues={rules.issues} items={rules.board} note={rules.broker} />
           <p className="big-note">Why not put everything into the hottest stock? Because one bad call could wipe out the families&apos; savings. These limits make sure no single bet can.</p>
         </Panel>
+
+        <LiveHoldings initial={book} compact />
 
         <Kpi label="Biggest win" value={best ? best.symbol : "—"} accent="var(--up)" sub={best ? <Delta pct={best.return_pct} value={best.pnl} /> : <>No winning trade yet</>} />
         <Kpi label="Biggest loss" value={worst ? worst.symbol : "—"} accent="var(--down)" sub={worst ? <Delta pct={worst.return_pct} value={worst.pnl} /> : <>No losing trade yet</>} />

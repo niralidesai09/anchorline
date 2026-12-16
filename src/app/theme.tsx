@@ -23,3 +23,18 @@ export function ThemeToggle({ className = "" }: { className?: string }) {
     </button>
   );
 }
+
+/** Collapse the side rail to icons and back. Remembered in a cookie so the server draws it the same way. */
+export function RailToggle() {
+  const flip = () => {
+    const app = document.querySelector(".app");
+    if (!app) return;
+    const min = app.classList.toggle("rail-min");
+    document.cookie = `rail=${min ? "min" : "full"}; path=/; max-age=31536000; samesite=lax`;
+  };
+  return (
+    <button type="button" className="rail-btn" onClick={flip} aria-label="Collapse or expand the side menu" title="Collapse or expand the menu">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16M15 10l-2 2 2 2" /></svg>
+    </button>
+  );
+}

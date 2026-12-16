@@ -2,7 +2,8 @@
    Every chart is plain SVG drawn from real numbers; green and red always come with a sign or a word. */
 import type { Role } from "@/lib/session";
 import { Icon, pctS, usd } from "./ui";
-import { ThemeToggle } from "./theme";
+import { ThemeToggle, RailToggle } from "./theme";
+import { cookies } from "next/headers";
 
 const RAIL: Record<Role, { id: Role; label: string; sub: string; d: string }[]> = {
   karthik: [
@@ -26,27 +27,34 @@ function Mark() {
 export interface TickItem { k: string; v: string; d?: number | null; s?: string; ok?: boolean }
 
 /** App shell: a side rail on wide screens, a top bar with tabs on phones, and a live ticker line. */
-export function Shell({ role, on, ticker, children }: { role: Role; on: Role; ticker?: TickItem[]; children: React.ReactNode }) {
+const HOME_D = "M3 11l9-7 9 7M5 10v10h5v-6h4v6h5V10";
+
+export async function Shell({ role, on, ticker, children }: { role: Role; on: Role; ticker?: TickItem[]; children: React.ReactNode }) {
   const items = RAIL[role].length ? RAIL[role] : RAIL.karthik.filter((x) => x.id === role);
+  const min = (await cookies()).get("rail")?.value === "min";
   return (
-    <div className="app">
+    <div className={`app${min ? " rail-min" : ""}`}>
       <aside className="rail" aria-label="Views">
-        <a className="mark" href={`/${role}`}><Mark />Anchorline</a>
+        <div className="rail-top"><a className="mark" href="/" title="Home"><Mark /><span className="rl">Anchorline</span></a><RailToggle /></div>
         <span className="paper">PAPER · $100K PILOT</span>
         <nav>
+          <a href="/" title="Home: what is where">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={HOME_D} /></svg>
+            <span><b>Home</b><small>What is where</small></span>
+          </a>
           {items.map((v) => (
-            <a key={v.id} href={`/${v.id}`} aria-current={v.id === on ? "page" : undefined}>
+            <a key={v.id} href={`/${v.id}`} title={v.label} aria-current={v.id === on ? "page" : undefined}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={v.d} /></svg>
               <span><b>{v.label}</b><small>{v.sub}</small></span>
             </a>
           ))}
         </nav>
         <ThemeToggle />
-        <a className="rail-out" href="/api/auth?logout=1"><Icon name="out" size={16} />Sign out</a>
+        <a className="rail-out" href="/api/auth?logout=1" title="Sign out"><Icon name="out" size={16} /><span className="rl">Sign out</span></a>
       </aside>
       <div className="stage">
         <header className="topbar">
-          <a className="mark only-phone" href={`/${role}`}><Mark />Anchorline</a>
+          <a className="mark only-phone" href="/" aria-label="Anchorline home"><Mark />Anchorline</a>
           {RAIL[role].length ? (
             <nav className="tabs only-phone" aria-label="Views">
               {RAIL[role].map((v) => <a key={v.id} href={`/${v.id}`} aria-current={v.id === on ? "page" : undefined}>{v.label}</a>)}

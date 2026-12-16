@@ -8,6 +8,8 @@ import { rulesList } from "@/lib/config";
 import { KARTHIK_EMAIL } from "@/lib/env";
 import { ValueChart, NotConnected, Empty, Icon, RulesHeld, RulesList, Change, usd, pctS, when, ago } from "../ui";
 import { Shell, Lede, Grid, Panel, Kpi, Donut, Gauge, Bars, Meter, Delta } from "../kit";
+import { LiveHoldings, LiveFeed } from "../live";
+import { liveBook } from "@/lib/live";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // room for the backup run started after the page is sent
@@ -32,12 +34,12 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
       overview(), tradesAll(), tradeStats(), decisionsLog(q, 14), trustBoard(), ruleHistory(), inboxSummary(), reportsLog(), systemStatus(), rulesCheck(),
       marketState(), tradingDays(), newsFlow(), costByDay(),
     ]);
-    const [quiet, cost, exp] = await Promise.all([quietSummary(ms), costSummary(stats.closed), exposure(ov.positions, ov.cash, ov.equity)]);
-    data = { ov, trades, stats, decisions, trust, rules, inbox, reports, status, check, ms, days, flow, costDays, quiet, cost, exp };
+    const [quiet, cost, exp, book] = await Promise.all([quietSummary(ms), costSummary(stats.closed), exposure(ov.positions, ov.cash, ov.equity), liveBook()]);
+    data = { ov, trades, stats, decisions, trust, rules, inbox, reports, status, check, ms, days, flow, costDays, quiet, cost, exp, book };
   } catch (e) {
     return <Shell role={role} on="karthik"><NotConnected error={String((e as Error).message)} /></Shell>;
   }
-  const { ov, trades, stats, decisions, trust, rules, inbox, reports, status, check, ms, days, flow, costDays, quiet, cost, exp } = data;
+  const { ov, trades, stats, decisions, trust, rules, inbox, reports, status, check, ms, days, flow, costDays, quiet, cost, exp, book } = data;
   const cfg = status.config;
   const hbAge = status.heartbeat ? (Date.now() - new Date(status.heartbeat.at).getTime()) / 60000 : Infinity;
   const healthy = hbAge < 5 && !!status.heartbeat?.ok;
@@ -88,35 +90,8 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
           </div>
         </Panel>
 
-        <Panel span={8} title="Open positions" aside="live from the broker · stop-loss and target on every one" flush>
-          {ov.positions.length === 0 ? (
-            <Empty title="No open positions.">The money is in cash. New buys happen only on fresh, specific company news during US hours ({mk.status}).</Empty>
-          ) : (
-            <div className="scroll">
-              <table className="pos">
-                <thead><tr><th>Stock</th><th className="n">Shares</th><th className="n">Bought at</th><th className="n">Now</th><th className="n">Value</th><th className="n">Result</th><th className="n">Day</th><th className="n">Stop / target</th></tr></thead>
-                <tbody>
-                  {ov.positions.map((x) => {
-                    const t = open.find((o) => o.symbol === x.symbol);
-                    const held = t ? heldDays(t) : null;
-                    return (
-                      <tr key={x.symbol}>
-                        <td><b className="ticker">{x.symbol}</b></td>
-                        <td className="n">{Number(x.qty)}</td>
-                        <td className="n">{usd(Number(x.avg_entry_price), 2)}</td>
-                        <td className="n">{usd(Number(x.current_price), 2)}</td>
-                        <td className="n">{usd(Number(x.market_value))}</td>
-                        <td className="n"><Delta pct={Number(x.unrealized_plpc) * 100} value={Number(x.unrealized_pl)} /></td>
-                        <td className="n">{held ? `${held} of ${cfg.max_hold_days}` : "—"}</td>
-                        <td className="n">{t ? `${usd(Number(t.stop_price), 2)} / ${usd(Number(t.take_profit_price), 2)}` : "—"}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
+        <LiveHoldings initial={book} />
+        <LiveFeed initial={book} />
 
         <Panel span={4} title="Where the money is" aside="cash vs sectors">
           <Donut label="Where the money is"
@@ -128,7 +103,7 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
           <p className="big-note">Sector cap {cfg.max_sector_pct}%{topSector ? ` · largest now ${topSector.sector} ${topSector.pct.toFixed(1)}%` : ""}. Never borrows: cash can&apos;t go below $0.</p>
         </Panel>
 
-        <Panel span={6} title={boughtThisSession ? "This session's funnel" : "Why quiet"} aside={`US session ${quiet.date} · from the decisions log`}>
+        <Panel span={4} title={boughtThisSession ? "This session's funnel" : "Why quiet"} aside={`US session ${quiet.date} · from the decisions log`}>
           <p style={{ margin: "0 0 12px", fontWeight: 600 }}>{quiet.total ? quiet.sentence : "Nothing screened for this session yet."}</p>
           {quiet.reasons.length ? (
             <div className="funnel">
@@ -140,7 +115,7 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
           <p className="small muted" style={{ margin: "12px 0 0" }}>The AI screen starts 45 minutes before the open (7:15 pm IST). {quiet.waiting} company news {quiet.waiting === 1 ? "item is" : "items are"} read and waiting for it. Skipping is a normal answer: a trade without a good reason is worse than no trade.</p>
         </Panel>
 
-        <Panel span={6} title="News read per hour" aside={`last 24 hours · ${flowTotal} company items · IST`}>
+        <Panel span={4} title="News read per hour" aside={`last 24 hours · ${flowTotal} company items · IST`}>
           <Bars data={flow} label="Company news items read per hour" highlightLast />
           <p className="big-note">Alpaca news (Benzinga and wires) and SEC 8-K filings, read every minute. Duplicates count once.</p>
         </Panel>
