@@ -56,7 +56,7 @@ export async function runTick(opts: { budgetMs?: number; forceReport?: boolean }
     await step("reconcile2", () => reconcile(log));
 
     // Problems the steps handled safely (no new buys) still count as failures, so they alert.
-    const DEGRADED = /^(EXIT FAILED|main news feed down|triage failed|debate failed|Daily AI budget|reply not sent)/;
+    const DEGRADED = /^(EXIT FAILED|main news feed down|triage failed|debate failed|Daily AI budget|reply not sent|BOUNCE)/;
     for (const l of log) if (DEGRADED.test(l)) errors.push(l.slice(0, 300));
     const ok = errors.length === 0;
     const summary = [...log, ...errors.map((e) => `ERROR ${e}`)].join("\n") || "idle";

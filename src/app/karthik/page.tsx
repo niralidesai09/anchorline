@@ -300,7 +300,7 @@ export default async function Karthik({ searchParams }: { searchParams: Promise<
               <div key={r.report_date} className="mail">
                 <div className="trade-head">
                   <b>{r.report_date === "2099-01-01" ? "Final summary" : `US session ${r.report_date}`}</b>
-                  <span className={`state ${r.sent_at ? "ok" : "bad"}`}>{r.sent_at ? "Delivered to Gmail" : `Not sent (${r.attempts} ${r.attempts === 1 ? "try" : "tries"})`}</span>
+                  <span className={`state ${r.sent_at && !r.last_error ? "ok" : "bad"}`}>{r.sent_at ? (r.last_error ? "Returned (bounced)" : "Sent, no bounce") : `Not sent (${r.attempts} ${r.attempts === 1 ? "try" : "tries"})`}</span>
                 </div>
                 <div className="meta">{r.sent_at ? `Sent ${when(r.sent_at)}` : "Not sent"} · to {r.recipient || KARTHIK_EMAIL} · “{r.subject}”{r.last_error ? ` · error: ${hideEmails(String(r.last_error)).slice(0, 120)}` : ""}</div>
                 {r.body ? <details className="drawer"><summary><Icon name="chevron" size={14} />Open this email</summary><pre>{hideEmails(r.body)}</pre></details> : null}

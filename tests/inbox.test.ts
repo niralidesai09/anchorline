@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { verifySender, extractFromAddress } from "@/lib/authCheck";
-import { applyChanges, rulesInForce } from "@/lib/inbox";
+import { applyChanges, rulesInForce, isBounceFor } from "@/lib/inbox";
 import { normalizeConfig } from "@/lib/config";
 import { evaluateBuy } from "@/lib/riskGate";
 
@@ -151,3 +151,16 @@ describe("the five rule-change emails in the fix list, as the parser encodes the
     expect(rulesInForce(base)).not.toMatch(/for the rest of the pilot/);
   });
 });
+
+describe("bounces of mail to Karthik are noticed, never obeyed", () => {
+  const K = "squad_1@pg27.mesaschool.co";
+  it("spots Gmail and Outlook bounce notices that name Karthik's address", () => {
+    expect(isBounceFor("mailer-daemon@googlemail.com", "Delivery Status Notification (Failure)", `Your message wasn't delivered to ${K}`, K)).toBe(true);
+    expect(isBounceFor("postmaster@outlook.com", "Undeliverable: Anchorline daily report", `Delivery has failed to these recipients: ${K}`, K)).toBe(true);
+  });
+  it("ignores ordinary mail and bounces about other addresses", () => {
+    expect(isBounceFor("no-reply@accounts.google.com", "Security alert", `sign-in to ${K}`, K)).toBe(false);
+    expect(isBounceFor("mailer-daemon@googlemail.com", "Delivery Status Notification (Failure)", "someone@else.com", K)).toBe(false);
+  });
+});
+

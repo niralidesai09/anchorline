@@ -13,6 +13,13 @@ export function rulesInForce(c: PilotConfig): string {
   return rulesList(c).map((r) => `- ${r.rule}${r.detail ? `. ${r.detail}` : ""}`).join("\n");
 }
 
+/** True for a mail-server bounce that names the given address (Gmail's "Delivery Status Notification", Outlook's "Undeliverable", ...). */
+export function isBounceFor(from: string, subject: string, body: string, address: string): boolean {
+  const daemon = /^(mailer-daemon|postmaster)@/i.test(from.trim());
+  const bouncy = /delivery status notification|undeliverable|undelivered|delivery has failed|delivery failure|message blocked|wasn't delivered|was not delivered|returned mail/i.test(subject);
+  return (daemon || bouncy) && body.toLowerCase().includes(address.toLowerCase());
+}
+
 /** Apply validated key changes to a config. Unknown keys or bad values are reported, not applied. */
 export function applyChanges(base: PilotConfig, changes: { key: string; value_json: string }[]) {
   const next: Record<string, unknown> = { ...base };
@@ -111,6 +118,13 @@ export async function processInbox(log: string[]) {
       }
 
       if (!verdict.authenticated) {
+        // A bounce notice about Karthik's address means a report or reply did not arrive. It is information
+        // only: it can mark the latest report as returned (and raise an alert), never change a rule.
+        if (isBounceFor(fromHeader, subject, parsed.text || "", KARTHIK_EMAIL)) {
+          await sql()`update reports set last_error = ${`Returned: a bounce notice arrived ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC ("${subject.slice(0, 100)}")`}
+            where report_date = (select report_date from reports where sent_at is not null order by sent_at desc limit 1)`;
+          log.push(`BOUNCE: mail to Karthik was returned ("${subject.slice(0, 80)}")`);
+        }
         // Information only. Never instructions, never a reply that could leak anything.
         await record("ignored_untrusted", `Not acted on: ${verdict.detail}`);
         log.push(`email ignored (not authenticated Karthik): "${subject.slice(0, 60)}" — ${verdict.detail}`);
