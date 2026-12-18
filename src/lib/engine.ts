@@ -230,7 +230,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
 
   // 2. Score every shortlisted item with live market data, best first.
   const candidates = await sql()`select * from news_events where stage = 'scored' and score ? 'event_type_final' and published_at > ${new Date(ms.now.getTime() - 24 * 3600_000)}
-    order by published_at desc limit 40`;
+    order by published_at desc limit 250`; // every shortlisted item is rescored each run (older ones were being missed)
   if (!candidates.length) return;
   const tradedEvents = new Set((await sql()`select event_id from trades`).map((r) => r.event_id as string));
   const newToday = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled') and created_at::date = ${ms.etDate}::date`)[0].n as number;
@@ -254,7 +254,12 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     let premove = 0;
     if (ms.openAt && published < ms.openAt && (!ms.prevCloseAt || published >= ms.prevCloseAt)) premove = prevClose ? ((price - prevClose) / prevClose) * 100 : 0;
     else {
-      const atNews = await alpaca.priceAt(sym, published.toISOString()).catch(() => null);
+      // The price when the news came out never changes: look it up once and keep it with the item.
+      let atNews = Number(c.score?.ref_price) || null;
+      if (!atNews) {
+        atNews = await alpaca.priceAt(sym, published.toISOString()).catch(() => null);
+        if (atNews) await sql()`update news_events set score = score || ${sql().json({ ref_price: atNews } as never)} where id = ${c.id}`;
+      }
       premove = atNews ? ((price - atNews) / atNews) * 100 : 0;
     }
     const eff = effectivePublished(published, ms);
@@ -278,6 +283,15 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     if (Date.now() > deadline) break;
     const { c, sym, price, premove, trust, score } = s;
     const published = new Date(c.published_at);
+    if (score < pm.mark) {
+      // Below the pass mark: no broker calls needed. Record it once; it is rescored every run while fresh.
+      if (c.reject_reason !== "gate: low score") {
+        await sql()`update news_events set reject_reason = ${"gate: low score"} where id = ${c.id}`;
+        await dec(c as EventRow, ms, { stage: "risk_gate", outcome: "waiting", category: "low_score",
+          reason: `Buy score ${score} is below the pass mark ${pm.mark} (${s.line}). It is rescored while the news is fresh.` });
+      }
+      continue;
+    }
     const asset = await alpaca.asset(sym).catch(() => null);
     const b = await brokerState();
     const proposal: BuyProposal = {
@@ -292,7 +306,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       const g = gateCategory(decision.reasons);
       // Score, timing and capacity can change (prices, volume, pass mark): keep it shortlisted. Quality reasons are final.
       const retryable = decision.reasons.every((r) => /^(min_score|market_open|entry_window|daily_trade_cap|open_position_cap|cash_never_negative|qty_positive|sector_cap|daily_loss_limit|confidence)/.test(r));
-      const note = decision.reasons.some((r) => r.startsWith("min_score")) ? `score ${score} below ${pm.mark}` : g.category;
+      const note = decision.reasons.some((r) => r.startsWith("min_score")) ? "low score" : g.category;
       const prev = (c.reject_reason as string | null) || "";
       await sql()`update news_events set stage = ${retryable ? "scored" : "skipped"}, reject_reason = ${`gate: ${note}`} where id = ${c.id}`;
       // Log a decision only when the verdict changes, not every minute.
