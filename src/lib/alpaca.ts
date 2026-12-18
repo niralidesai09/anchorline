@@ -104,7 +104,13 @@ export const alpaca = {
   snapshots: async (symbols: string[]): Promise<Record<string, Snapshot>> => {
     if (symbols.length === 0) return {};
     const q = new URLSearchParams({ symbols: symbols.join(","), feed: "iex" });
-    return data<Record<string, Snapshot>>(`/v2/stocks/snapshots?${q}`);
+    const snaps = await data<Record<string, Snapshot>>(`/v2/stocks/snapshots?${q}`);
+    // The free IEX feed carries only ~2-3% of US volume, so its "previous day" bar makes liquid stocks look
+    // 30-50x thinner than they are. Replace it with the whole-market (SIP) bar for the last completed session:
+    // free keys may read SIP history older than 15 minutes. The live price stays on IEX (real time).
+    const full = await prevDayBarsSip(symbols).catch(() => ({} as Record<string, PrevBar>));
+    for (const [sym, bar] of Object.entries(full)) if (snaps[sym]) snaps[sym].prevDailyBar = bar;
+    return snaps;
   },
   /** Price of a symbol at (or just after) a given time, from 1-minute bars. */
   priceAt: async (symbol: string, iso: string): Promise<number | null> => {
@@ -116,8 +122,38 @@ export const alpaca = {
     return nearest.c;
   },
   dailyCloses: async (symbol: string, startDate: string, endDate: string) => {
-    const q = new URLSearchParams({ timeframe: "1Day", start: startDate, end: endDate, feed: "iex", limit: "100" });
+    // Whole-market (SIP) daily bars; the end is kept 16 minutes in the past, as free keys require.
+    const end = new Date(Math.min(Date.now() - 16 * 60000, new Date(`${endDate}T23:59:59Z`).getTime())).toISOString();
+    const q = new URLSearchParams({ timeframe: "1Day", start: startDate, end, feed: "sip", limit: "100" });
     const r = await data<{ bars: { t: string; c: number; o: number }[] | null }>(`/v2/stocks/${encodeURIComponent(symbol)}/bars?${q}`);
     return r.bars || [];
   },
 };
+
+type PrevBar = { o: number; h: number; l: number; c: number; v: number };
+
+/** Last completed session's whole-market daily bar for each symbol (SIP, at least 16 minutes old). */
+async function prevDayBarsSip(symbols: string[]): Promise<Record<string, PrevBar>> {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const start = new Date(Date.now() - 10 * 86400_000).toISOString().slice(0, 10);
+  const end = new Date(Date.now() - 16 * 60000).toISOString();
+  const out: Record<string, PrevBar> = {};
+  for (let i = 0; i < symbols.length; i += 100) {
+    const chunk = symbols.slice(i, i + 100);
+    let token: string | undefined;
+    const all: Record<string, { t: string; o: number; h: number; l: number; c: number; v: number }[]> = {};
+    do {
+      const q = new URLSearchParams({ symbols: chunk.join(","), timeframe: "1Day", start, end, feed: "sip", limit: "10000", adjustment: "raw" });
+      if (token) q.set("page_token", token);
+      const r = await data<{ bars: typeof all | null; next_page_token?: string | null }>(`/v2/stocks/bars?${q}`);
+      for (const [k, v] of Object.entries(r.bars || {})) (all[k] ||= []).push(...v);
+      token = r.next_page_token || undefined;
+    } while (token);
+    for (const [sym, bars] of Object.entries(all)) {
+      const done = bars.filter((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) < today);
+      const last = done[done.length - 1];
+      if (last) out[sym] = { o: last.o, h: last.h, l: last.l, c: last.c, v: last.v };
+    }
+  }
+  return out;
+}

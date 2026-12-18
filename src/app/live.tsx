@@ -8,7 +8,7 @@ const money = (n: number, d = 0) => `${n < 0 ? "−" : ""}$${Math.abs(n).toLocal
 const sgnMoney = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 const pct = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toFixed(2)}%`;
 const tone = (n: number) => (Math.abs(n) < 0.005 ? "flat" : n > 0 ? "up" : "down");
-const arrow = (n: number) => (Math.abs(n) < 0.005 ? "–" : n > 0 ? "↑" : "↓");
+const arrow = (n: number) => (Math.abs(n) < 0.005 ? "" : n > 0 ? "↑" : "↓");
 
 function span(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));

@@ -715,3 +715,4 @@ details.drawer[open] > summary { margin-bottom: 10px; }
 @media (max-width: 520px) { .hnav .btn-sm { padding: 0 12px; } .hnav .theme-btn { display: none; } .hmenu summary { padding: 0 12px; } }
 @media (prefers-reduced-motion: reduce) { .livebadge.on i { animation: none; } .live-pos tr { transition: none; } .app { transition: none; } }
 @media (max-width: 999px) { .hmenu-body { position: fixed; left: 12px; right: 12px; top: 70px; width: auto; } }
+.grid > .live-pnl:not(:has(.feed)) { align-self: start; }
