@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { companyNamed, computeScore, passMark, sizeFromScore, finalEventType, checkFdaLabel, type ScoreInput } from "@/lib/scoring";
+import { catchUpSize, companyNamed, computeScore, passMark, sizeFromScore, finalEventType, checkFdaLabel, type ScoreInput } from "@/lib/scoring";
 
 const base: ScoreInput = {
   eventType: "contract_win", direction: "up", aiConfidence: 0.95, aiImpact: 0.9, aiSurprise: 0.9, statedAmountUsd: 0, marketCapUsd: 0,
@@ -66,11 +66,17 @@ describe("FDA label check", () => {
 describe("pass mark and size", () => {
   it("is 0.08 normally, and only steps down on the final night while short of 20 trades, never below 0.05", () => {
     expect(passMark(0.08, { isFinalSession: false, minutesToClose: 60, tradesSoFar: 0 }).mark).toBe(0.08);
-    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 300, tradesSoFar: 3 }).mark).toBe(0.08);
-    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 170, tradesSoFar: 3 }).mark).toBe(0.06);
-    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 100, tradesSoFar: 3 }).mark).toBe(0.05);
+    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 360, tradesSoFar: 3 }).mark).toBe(0.08);
+    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 320, tradesSoFar: 3 }).mark).toBe(0.06);
+    expect(passMark(0.08, { isFinalSession: true, minutesToClose: 200, tradesSoFar: 3 }).mark).toBe(0.05);
     expect(passMark(0.08, { isFinalSession: true, minutesToClose: 100, tradesSoFar: 20 }).mark).toBe(0.08);
     expect(passMark(0.05, { isFinalSession: true, minutesToClose: 100, tradesSoFar: 0 }).mark).toBe(0.05);
+  });
+  it("on the last night, splits the free cash across the buys still needed", () => {
+    expect(catchUpSize(5.5, 12, 4)).toBe(3);
+    expect(catchUpSize(5.5, 40, 4)).toBe(5.5);
+    expect(catchUpSize(5.5, 2, 4)).toBe(1);
+    expect(catchUpSize(5.5, 12, 0)).toBe(5.5);
   });
   it("sizes 5% at the pass mark, rising to 9% at a score of 0.8, never more", () => {
     expect(sizeFromScore(0.08, 0.08, 9)).toBe(5);

@@ -4,10 +4,10 @@ import { marketState, tradingDays, dayIndex, etParts, effectivePublished, type M
 import { decide, gateCategory, type DecisionInput } from "./decisions";
 import { ingest } from "./news";
 import { triage } from "./llm";
-import { evaluateBuy, planExits, type AccountSnapshot, type OpenOrderSnapshot, type PositionSnapshot, type BuyProposal } from "./riskGate";
+import { availableCash, evaluateBuy, planExits, type AccountSnapshot, type OpenOrderSnapshot, type PositionSnapshot, type BuyProposal } from "./riskGate";
 import { placeBuy, executeExit } from "./executor";
 import { getTrust, learnFromTrade } from "./learn";
-import { computeScore, companyNamed, finalEventType, passMark, sizeFromScore, factorLine, EVENT_WORDS, BUYABLE_EVENTS, TRADE_TARGET, type EventType } from "./scoring";
+import { catchUpSize, computeScore, companyNamed, finalEventType, passMark, sizeFromScore, factorLine, EVENT_WORDS, BUYABLE_EVENTS, TRADE_TARGET, type EventType } from "./scoring";
 import { normalizeSector, type PilotConfig } from "./config";
 
 const num = (s: string | null | undefined) => (s == null ? 0 : Number(s));
@@ -234,7 +234,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
   if (!candidates.length) return;
   const tradedEvents = new Set((await sql()`select event_id from trades`).map((r) => r.event_id as string));
   const newToday = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled') and created_at::date = ${ms.etDate}::date`)[0].n as number;
-  const tradesSoFar = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled')`)[0].n as number;
+  let tradesSoFar = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled')`)[0].n as number;
   const pm = passMark(cfg.min_score, { isFinalSession: ms.isFinalSession, minutesToClose: ms.minutesToClose, tradesSoFar });
   if (pm.catchUp) log.push(`catch-up: ${tradesSoFar} of ${TRADE_TARGET} trades so far, pass mark lowered to ${pm.mark}`);
   const snaps = await alpaca.snapshots([...new Set([...candidates.map((c) => c.symbol as string), "SPY"])]);
@@ -283,7 +283,8 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     if (Date.now() > deadline) break;
     const { c, sym, price, premove, trust, score } = s;
     const published = new Date(c.published_at);
-    if (score < pm.mark) {
+    // Once the 20th trade is in, the lowered pass mark no longer applies.
+    if (score < pm.mark || (pm.catchUp && tradesSoFar >= TRADE_TARGET && score < cfg.min_score)) {
       // Below the pass mark: no broker calls needed. Record it once; it is rescored every run while fresh.
       if (c.reject_reason !== "gate: low score") {
         await sql()`update news_events set reject_reason = ${"gate: low score"} where id = ${c.id}`;
@@ -297,7 +298,9 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     const proposal: BuyProposal = {
       eventId: c.id, symbol: sym, price, sector: normalizeSector(c.score?.sector), newsUrl: c.url,
       newsPublishedAt: effectivePublished(published, ms).toISOString(),
-      confidence: s.factors.confidence, sizePct: sizeFromScore(score, pm.mark, cfg.buy_target_pct), assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,
+      confidence: s.factors.confidence,
+      sizePct: ms.isFinalSession ? catchUpSize(sizeFromScore(score, pm.mark, cfg.buy_target_pct), (availableCash(b.account, b.orders, cfg) / b.account.equity) * 100, TRADE_TARGET - tradesSoFar) : sizeFromScore(score, pm.mark, cfg.buy_target_pct),
+      assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,
       prevDayDollarVolume: s.prevDollar, avgDailyVolume: s.avgVol, premovePct: premove, score, passMark: pm.mark,
       companyNamed: companyNamed(asset?.name || "", `${c.headline} ${c.summary || ""} ${(c.content || "").slice(0, 1500)}`),
     };
@@ -338,6 +341,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     log.push(r.placed ? `BUY ${decision.qty} ${sym} (~$${Math.round(decision.qty * price)}) score ${score}: ${s.line}` : `buy not placed for ${sym}: ${r.note}`);
     tradedEvents.add(c.id);
     gctx.newTradesToday++;
+    if (r.placed) tradesSoFar++;
   }
 }
 

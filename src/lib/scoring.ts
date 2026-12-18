@@ -117,15 +117,25 @@ export function computeScore(i: ScoreInput, corroborated: boolean): { score: num
 
 /**
  * The pass mark. Normally the configured minimum (0.08). Only on the final session, and only while
- * the pilot has fewer than 20 trades, it steps down: 0.06 in the last 3 hours, 0.05 in the last 2.
+ * the pilot has fewer than 20 trades, it steps down: 0.06 from one hour after the open, 0.05 in the
+ * last 4 hours (changed 18 Dec 9:20 pm IST, so the last buys are in with time to be sold before the close).
  * It never goes below 0.05.
  */
 export function passMark(min: number, ctx: { isFinalSession: boolean; minutesToClose: number; tradesSoFar: number }): { mark: number; catchUp: boolean } {
   if (!ctx.isFinalSession || ctx.tradesSoFar >= TRADE_TARGET) return { mark: min, catchUp: false };
-  const step = ctx.minutesToClose <= 120 ? 0.03 : ctx.minutesToClose <= 180 ? 0.02 : 0;
+  const step = ctx.minutesToClose <= 240 ? 0.03 : ctx.minutesToClose <= 330 ? 0.02 : 0;
   const mark = Math.round(Math.max(Math.min(min, CATCH_UP_FLOOR), min - step) * 1000) / 1000;
   if (mark < min) return { mark, catchUp: true };
   return { mark: min, catchUp: false };
+}
+
+/**
+ * Final night, still short of 20 trades: never let one buy use the cash the remaining buys need.
+ * Size = the smaller of the score's size and (free cash % ÷ buys still needed), at least 1%.
+ */
+export function catchUpSize(scoreSizePct: number, freeCashPct: number, buysStillNeeded: number): number {
+  if (buysStillNeeded <= 0) return scoreSizePct;
+  return Math.round(Math.min(scoreSizePct, Math.max(1, freeCashPct / buysStillNeeded)) * 1000) / 1000;
 }
 
 /** Size grows with the score: 5% at the pass mark, rising in a straight line to 9% at 0.8. */
