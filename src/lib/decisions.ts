@@ -21,6 +21,9 @@ export const CATEGORY_WORDS: Record<string, string> = {
   capacity: "no room left (position or daily limit)",
   thin_or_cheap: "stock too cheap or too thinly traded",
   judge_skip: "AI judge said skip after the debate",
+  low_score: "scored below the pass mark",
+  wrong_company: "news about a different company than the US symbol",
+  not_buyable: "not one of the seven event types the pilot buys on",
   no_quote: "AI could not quote the article word for word",
   ai_error: "AI unavailable, so no new buys",
   bought: "bought",
@@ -61,6 +64,8 @@ export function gateCategory(reasons: string[]): { category: string; words: stri
   const has = (...n: string[]) => names.some((x) => n.includes(x));
   if (has("not_already_moved")) return { category: "already_moved", words: "the price had already moved too far on this news" };
   if (has("fresh_news")) return { category: "stale", words: "the news was too old by the time the market could act" };
+  if (has("company_named")) return { category: "wrong_company", words: "the story is about a different company than this US symbol (or a fund)" };
+  if (has("min_score")) return { category: "low_score", words: "its buy score was below the pass mark" };
   if (has("min_price", "liquidity")) return { category: "thin_or_cheap", words: "the stock is too cheap or too thinly traded" };
   if (has("open_position_cap", "daily_trade_cap", "cash_never_negative", "qty_positive", "sector_cap")) return { category: "capacity", words: "no room left under the position, sector, cash or daily limits" };
   if (has("market_open", "entry_window")) return { category: "waiting", words: "outside the hours the pilot buys in" };

@@ -42,6 +42,13 @@ export interface BuyProposal {
   assetClass: string; // must be us_equity
   tradable: boolean;
   prevDayDollarVolume: number;
+  /** 20-day average shares traded a day, whole US market. */
+  avgDailyVolume: number;
+  /** True when the broker's company name for the symbol appears in the story (scoring.companyNamed). */
+  companyNamed?: boolean;
+  /** Buy score (scoring.ts) and the pass mark in force. Omitted only by old callers and tests. */
+  score?: number;
+  passMark?: number;
   premovePct: number; // % move since the news came out (positive = already up)
 }
 export interface GateContext {
@@ -101,6 +108,7 @@ export function evaluateBuy(
 
   // --- Instrument limits: US stocks only, no options/crypto
   add("us_equity_only", p.assetClass === "us_equity" && p.tradable, `asset class ${p.assetClass}, tradable ${p.tradable}`);
+  if (p.companyNamed !== undefined) add("company_named", p.companyNamed, "the story names the company behind this US symbol, and it is not a fund");
   add("symbol_shape", /^[A-Z]{1,5}(\.[A-Z])?$/.test(sym), `symbol ${sym}`);
   add("not_banned", !cfg.banned_symbols.includes(sym), "symbol is not on the banned list");
   add("allowed_list", cfg.allowed_symbols.length === 0 || cfg.allowed_symbols.includes(sym), "symbol allowed");
@@ -108,7 +116,9 @@ export function evaluateBuy(
 
   // --- Quality filters
   add("min_price", p.price >= cfg.min_price, `price $${p.price} vs min $${cfg.min_price}`);
-  add("liquidity", p.prevDayDollarVolume >= cfg.min_dollar_volume, `$ volume ${Math.round(p.prevDayDollarVolume)}`);
+  add("liquidity", p.prevDayDollarVolume >= cfg.min_dollar_volume && p.avgDailyVolume >= cfg.min_avg_volume,
+    `average ${Math.round(p.avgDailyVolume).toLocaleString("en-US")} shares a day (min ${cfg.min_avg_volume.toLocaleString("en-US")}), $ volume ${Math.round(p.prevDayDollarVolume)}`);
+  if (p.score !== undefined) add("min_score", p.score >= (p.passMark ?? cfg.min_score) && (p.passMark ?? cfg.min_score) >= 0.05, `score ${p.score} vs pass mark ${p.passMark ?? cfg.min_score}`);
   add("confidence", p.confidence >= cfg.min_confidence, `confidence ${p.confidence} vs min ${cfg.min_confidence}`);
   add("not_already_moved", p.premovePct <= cfg.max_premove_pct, `moved ${p.premovePct.toFixed(2)}% since news`);
   const ageMin = (ctx.now.getTime() - new Date(p.newsPublishedAt).getTime()) / 60000;
@@ -117,7 +127,7 @@ export function evaluateBuy(
   // --- Timing and pacing
   add("not_paused", !cfg.trading_paused && !cfg.sell_everything, cfg.sell_everything ? "sell-everything is in force" : "new buys are not paused");
   add("buy_date_allowed", !cfg.last_buy_date || !ctx.etDate || ctx.etDate <= cfg.last_buy_date, `today ${ctx.etDate ?? "?"}, last buy date ${cfg.last_buy_date ?? "none"}`);
-  add("market_open", ctx.marketOpen && ctx.minutesSinceOpen >= 5, `open=${ctx.marketOpen}, ${ctx.minutesSinceOpen} min since open`);
+  add("market_open", ctx.marketOpen && ctx.minutesSinceOpen >= 10, `open=${ctx.marketOpen}, ${ctx.minutesSinceOpen} min since open`);
   const lastEntry = ctx.isFinalSession ? Math.max(cfg.no_entry_last_minutes, 60) : cfg.no_entry_last_minutes;
   add("entry_window", ctx.minutesToClose >= lastEntry, `${ctx.minutesToClose} min to close (need ${lastEntry})`);
   add("daily_trade_cap", ctx.newTradesToday < cfg.max_new_trades_per_day, `${ctx.newTradesToday} new trades today`);

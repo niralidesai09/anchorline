@@ -115,6 +115,14 @@ const ScoreSchema = z.object({
       is_stale_or_roundup: z.boolean(),
       sector: z.string(),
       why: z.string(),
+      event_type: z.enum(["earnings", "fda_approval", "contract_win", "insider_buying", "buyback", "analyst_upgrade", "acquisition_target", "bad_news", "macro", "other"]),
+      confidence: z.number(), // 0.3-1 how clear, specific and checkable
+      impact: z.number(), // 0-1
+      surprise: z.number(), // 0.3-1
+      stated_amount_usd: z.number(), // 0 if none
+      is_analyst: z.boolean(),
+      is_press_release: z.boolean(),
+      ticker_matches: z.boolean(),
     }),
   ),
 });
@@ -140,10 +148,16 @@ export async function triage(events: { id: string; symbol: string; headline: str
       "materiality: 0 none, 5 notable, 6 a named-firm upgrade with a new target or a mid-size contract, 7 index inclusion or a clear earnings beat, " +
       "8+ clearly market-moving (beat with raised guidance, FDA approval, being acquired, large buyback relative to size). " +
       "direction: up/down/unclear for the stock. sector: one lower-case word like technology, healthcare, financials, energy, industrials, consumer, communication, materials, utilities, realestate. " +
-      "why: one short plain-English sentence. Return one entry per id.",
+      "why: one short plain-English sentence. " +
+      "event_type: earnings (results or guidance), fda_approval (ONLY a US FDA approval/clearance/authorisation or a successful Phase 3 / pivotal trial), contract_win, insider_buying (open-market purchase by an insider), " +
+      "buyback, analyst_upgrade (a named firm raises its rating or price target), acquisition_target (THIS company is being bought), bad_news (anything negative for the stock), macro (economy-wide), other. " +
+      "confidence 0.3-1: how clear, specific and checkable the news is. impact 0-1: how much this kind of event should move this stock. " +
+      "surprise 0.3-1: how unexpected it is (widely expected news scores low). stated_amount_usd: a dollar amount stated in the story such as a contract value or buyback size, else 0. " +
+      "is_analyst: the story is an analyst rating or target change. is_press_release: the company's own release or filing. " +
+      "ticker_matches: true ONLY if the story's main company is the one listed in the US under exactly this symbol (e.g. Siemens Energy is not ENR/Energizer, Orange SA is not ORA/Ormat, a fund or ETF is never a match; for acquisition_target the symbol must be the company being bought, not the buyer). Return one entry per id.",
     body,
     ScoreSchema,
-    8000,
+    20000,
   );
   return out?.items ?? [];
 }
@@ -256,7 +270,7 @@ export async function parseRuleChange(subject: string, body: string, currentConf
     `You translate an email from the investment head (already verified as authentic) into changes to a trading pilot's rule config. ` +
       `The config is JSON with these keys and meanings: max_position_pct (max % of portfolio per stock), buy_target_pct (normal buy size %), max_hold_days (trading days incl. entry day), ` +
       `cash_reserve_pct, max_sector_pct, daily_loss_limit_pct (no new buys for the rest of the day after this % fall today), stop_loss_pct, take_profit_pct, min_confidence (0-1), min_price ($), min_dollar_volume ($), max_open_positions, ` +
-      `max_new_trades_per_day, no_entry_last_minutes, max_news_age_minutes, max_premove_pct, trading_paused (bool, pauses NEW buys only), ` +
+      `max_new_trades_per_day, no_entry_last_minutes, max_news_age_minutes, max_premove_pct, min_score (buy score pass mark, 0.10-0.90), min_avg_volume (shares a day), trading_paused (bool, pauses NEW buys only), ` +
       `sell_everything (bool: true closes EVERY open position at the next check and stops new buys; use it for "sell everything", "close all positions", "get out"), ` +
       `last_buy_date (US date "YYYY-MM-DD" after which no new buys, or null; "stop buying after Wednesday" means the Wednesday date in the current pilot week, Mon 14 Dec 2026 to Fri 18 Dec 2026), banned_symbols (tickers), ` +
       `excluded_sectors (lower-case words from: technology, healthcare, financials, energy, industrials, consumer, communication, materials, utilities, realestate), allowed_symbols (empty = any), custom_instructions (plain-language rules for the judge).\n` +

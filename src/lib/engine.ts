@@ -1,13 +1,13 @@
-import { quoteFound } from "./evidence";
 import { alpaca, type AlpacaOrder, type AlpacaPosition } from "./alpaca";
 import { currentConfig, kvGet, kvSet, sql } from "./db";
 import { marketState, tradingDays, dayIndex, etParts, effectivePublished, type MarketState } from "./market";
 import { decide, gateCategory, type DecisionInput } from "./decisions";
 import { ingest } from "./news";
-import { triage, debate, BudgetExceeded } from "./llm";
+import { triage } from "./llm";
 import { evaluateBuy, planExits, type AccountSnapshot, type OpenOrderSnapshot, type PositionSnapshot, type BuyProposal } from "./riskGate";
 import { placeBuy, executeExit } from "./executor";
-import { getTrust, learnFromTrade, sizeFor, MIN_TRUST_TO_TRADE } from "./learn";
+import { getTrust, learnFromTrade } from "./learn";
+import { computeScore, companyNamed, finalEventType, passMark, sizeFromScore, factorLine, EVENT_WORDS, BUYABLE_EVENTS, TRADE_TARGET, type EventType } from "./scoring";
 import { normalizeSector, type PilotConfig } from "./config";
 
 const num = (s: string | null | undefined) => (s == null ? 0 : Number(s));
@@ -116,6 +116,13 @@ export async function runExits(ms: MarketState, cfg: PilotConfig, log: string[])
   const actions = planExits(trades, b.positions, b.account, cfg, {
     todayTradingDayIndex: ms.todayIndex, marketOpen: ms.marketOpen, minutesToClose: ms.minutesToClose, isFinalSession: ms.isFinalSession,
   });
+  // Bad news about a stock we hold sells it (scored by the AI screen after we bought).
+  const bad = open.length ? await sql()`select t.symbol, n.headline from trades t join news_events n on n.symbol = t.symbol
+    where t.status = 'open' and n.published_at > t.entry_at and n.score->>'event_type_final' = 'bad_news' and n.source_key <> 'context'` : [];
+  for (const r of bad) {
+    if (actions.some((a) => a.symbol === r.symbol) || !b.positions.some((p) => p.symbol === r.symbol)) continue;
+    actions.push({ kind: "close", symbol: r.symbol as string, reason: `bad news: ${String(r.headline).slice(0, 120)}` });
+  }
   // Software backstop for stop/target in case a bracket leg is missing (e.g. after a trim).
   for (const t of open) {
     if (actions.some((a) => a.symbol === t.symbol)) continue;
@@ -135,28 +142,23 @@ export async function runExits(ms: MarketState, cfg: PilotConfig, log: string[])
 }
 
 // --------------------------------------------------------------------------------------
-// Entries: ingest -> triage -> debate -> gate -> execute
+// Entries: ingest -> AI reading -> score -> gate -> execute
 // --------------------------------------------------------------------------------------
 type EventRow = { id: string; symbol: string; headline: string; url: string; source_key: string; published_at: string | Date };
 const dec = (e: EventRow, ms: MarketState, d: Pick<DecisionInput, "stage" | "outcome" | "category" | "reason">) =>
   decide({ id: e.id, symbol: e.symbol, headline: e.headline, url: e.url, sourceKey: e.source_key, publishedAt: e.published_at, now: ms.now, sessionDate: ms.sessionDate, ...d }).catch(() => {});
 
-/** Plain words for why the AI screen turned an item down. */
-function screenVerdict(s: { tradeable: boolean; direction: string; materiality: number; is_rumor_or_opinion: boolean; is_stale_or_roundup: boolean; why: string } | undefined) {
-  if (!s) return { pass: false, category: "ai_error", reason: "The AI screen gave no answer for this item, so it was not bought." };
-  const m = `materiality ${Math.round(s.materiality)}/10`;
-  if (s.is_rumor_or_opinion) return { pass: false, category: "rumour", reason: `Rumour or opinion, not a confirmed event. ${s.why}` };
-  if (s.is_stale_or_roundup) return { pass: false, category: "roundup", reason: `Round-up, price recap or old news. ${s.why}` };
-  if (s.direction === "down") return { pass: false, category: "negative", reason: `Bad news for the stock; this pilot only buys. ${s.why}` };
-  if (!s.tradeable || s.direction !== "up") return { pass: false, category: "not_specific", reason: `Not a specific event likely to lift the stock. ${s.why}` };
-  if (s.materiality < 6) return { pass: false, category: "low_materiality", reason: `Real news but too small to move the stock (${m}). ${s.why}` };
-  return { pass: true, category: "waiting", reason: `Passed the AI screen (${m}): ${s.why} Next: risk checks and a bull/bear debate.` };
-}
-
-function rulesSummary(c: PilotConfig) {
-  return `max ${c.max_position_pct}% per stock, hold at most ${c.max_hold_days} trading days, stop-loss ${c.stop_loss_pct}%, take-profit ${c.take_profit_pct}%, no margin, no shorting` +
-    (c.banned_symbols.length ? `, banned: ${c.banned_symbols.join(",")}` : "") +
-    (c.excluded_sectors.length ? `, excluded sectors: ${c.excluded_sectors.join(",")}` : "");
+/** Plain words for why the AI screen turned an item down. Only good news of the seven buyable types goes on. */
+function screenVerdict(s: { direction: string; is_stale_or_roundup: boolean; why: string; event_type?: string; ticker_matches?: boolean } | undefined, text: string) {
+  if (!s || !s.event_type) return { pass: false, category: "ai_error", reason: "The AI screen gave no answer for this item, so it was not bought.", type: "other" as EventType };
+  const type = finalEventType({ event_type: s.event_type, direction: s.direction }, text);
+  if (s.ticker_matches === false) return { pass: false, category: "wrong_company", reason: `The story is not about the company that trades under this US symbol, so it was not bought. ${s.why}`, type };
+  if (s.is_stale_or_roundup) return { pass: false, category: "roundup", reason: `Round-up, price recap or old news. ${s.why}`, type };
+  if (type === "bad_news") return { pass: false, category: "negative", reason: `Bad news for the stock; this pilot only buys (bad news sells a stock we hold). ${s.why}`, type };
+  if (s.direction !== "up") return { pass: false, category: "not_specific", reason: `Not clearly good for the stock. ${s.why}`, type };
+  if (!(BUYABLE_EVENTS as readonly string[]).includes(type))
+    return { pass: false, category: "not_buyable", reason: `${s.event_type === "fda_approval" ? "Not a US FDA approval or a successful Phase 3 trial, so it scores 0" : `Counted as ${EVENT_WORDS[type]}, which scores 0`}. ${s.why}`, type };
+  return { pass: true, category: "waiting", reason: `Shortlisted as ${EVENT_WORDS[type]}: ${s.why} Next: the buy score with live prices, then the rule checks.`, type };
 }
 
 export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[], deadline: number) {
@@ -166,7 +168,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
     log.push("main news feed down: no new positions this run (exits still run)");
     return;
   }
-  // Screening starts 45 minutes before the open so the first debates can run at 9:35 ET.
+  // Screening starts 45 minutes before the open so the first buys can be scored at 9:40 ET.
   const screening = ms.inPilot && ms.isTradingDay && !!ms.openAt && !!ms.closeAt &&
     ms.now.getTime() >= ms.openAt.getTime() - 45 * 60_000 && ms.now < ms.closeAt;
   if (!screening) return;
@@ -192,7 +194,7 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
 
   // 1. Cheap triage of new events
   const fresh = await sql()`select id, symbol, headline, summary, url, source_key, published_at, published_at::text as published_text from news_events
-    where stage = 'new' and symbol is not null order by published_at desc limit 40`;
+    where stage = 'new' and symbol is not null order by published_at desc limit 25`;
   if (fresh.length) {
     try {
       const scored = await triage(fresh.map((e) => ({ id: e.id, symbol: e.symbol, headline: e.headline, summary: e.summary, source_key: e.source_key, published_at: e.published_text })) as never);
@@ -201,7 +203,8 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       let passed = 0;
       for (const e of fresh) {
         const s = byId.get(e.id as string);
-        const v = screenVerdict(s);
+        const v = screenVerdict(s, `${e.headline} ${e.summary || ""}`);
+        if (s) (s as Record<string, unknown>).event_type_final = v.type;
         if (v.pass) passed++;
         await sql()`update news_events set stage = ${v.pass ? "scored" : "rejected"}, score = ${sql().json((s || null) as never)},
           reject_reason = ${v.pass ? null : `triage: ${v.reason}`} where id = ${e.id}`;
@@ -213,20 +216,26 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       return;
     }
   }
-  if (!ms.marketOpen || ms.minutesSinceOpen < 5) return;
+  if (!ms.marketOpen || ms.minutesSinceOpen < 10) return;
 
-  // 2. Candidates: freshest first, at most 2 debates per run (time and cost)
-  const candidates = await sql()`select * from news_events where stage = 'scored' and published_at > ${new Date(ms.now.getTime() - 24 * 3600_000)}
-    order by (score->>'materiality')::float desc, published_at desc limit 6`;
+  // 2. Score every shortlisted item with live market data, best first.
+  const candidates = await sql()`select * from news_events where stage = 'scored' and score ? 'event_type_final' and published_at > ${new Date(ms.now.getTime() - 24 * 3600_000)}
+    order by published_at desc limit 40`;
   if (!candidates.length) return;
-  const macro = (await sql()`select headline from news_events where stage = 'context' and published_at > ${new Date(ms.now.getTime() - 36 * 3600_000)} order by published_at desc limit 5`).map((r) => r.headline as string);
   const tradedEvents = new Set((await sql()`select event_id from trades`).map((r) => r.event_id as string));
   const newToday = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled') and created_at::date = ${ms.etDate}::date`)[0].n as number;
-  const snaps = await alpaca.snapshots([...new Set(candidates.map((c) => c.symbol as string))]);
+  const tradesSoFar = (await sql()`select count(*)::int as n from trades where status not in ('failed','cancelled')`)[0].n as number;
+  const pm = passMark(cfg.min_score, { isFinalSession: ms.isFinalSession, minutesToClose: ms.minutesToClose, tradesSoFar });
+  if (pm.catchUp) log.push(`catch-up: ${tradesSoFar} of ${TRADE_TARGET} trades so far, pass mark lowered to ${pm.mark}`);
+  const snaps = await alpaca.snapshots([...new Set([...candidates.map((c) => c.symbol as string), "SPY"])]);
+  const spy = snaps.SPY;
+  const spyDayPct = spy?.prevDailyBar?.c && spy?.latestTrade?.p ? ((spy.latestTrade.p - spy.prevDailyBar.c) / spy.prevDailyBar.c) * 100 : 0;
+  const gctx = { startEquity: Number(process.env.PILOT_START_EQUITY || 100000), emergencyBrake: process.env.TRADING_HALT === "true", now: ms.now, etDate: ms.etDate, marketOpen: ms.marketOpen, minutesSinceOpen: ms.minutesSinceOpen, minutesToClose: ms.minutesToClose, isFinalSession: ms.isFinalSession, newTradesToday: newToday, alreadyTradedEventIds: tradedEvents };
 
-  let debates = 0;
+  type Scored = { c: (typeof candidates)[number]; sym: string; price: number; premove: number; trust: number; score: number; line: string; factors: ReturnType<typeof computeScore>["factors"]; avgVol: number; prevDollar: number };
+  const scored: Scored[] = [];
   for (const c of candidates) {
-    if (Date.now() > deadline || debates >= 2) break;
+    if (Date.now() > deadline) break;
     const sym = c.symbol as string;
     const snap = snaps[sym];
     const price = snap?.latestTrade?.p || snap?.minuteBar?.c || 0;
@@ -238,88 +247,73 @@ export async function runEntries(ms: MarketState, cfg: PilotConfig, log: string[
       const atNews = await alpaca.priceAt(sym, published.toISOString()).catch(() => null);
       premove = atNews ? ((price - atNews) / atNews) * 100 : 0;
     }
-    const asset = await alpaca.asset(sym).catch(() => null);
+    const eff = effectivePublished(published, ms);
+    const avgVol = snap?.avgVolume20 || 0;
+    // Relative volume: whole-market volume so far today (16 minutes delayed) against the 20-day average for that much of the day.
+    const elapsed = (ms.minutesSinceOpen - 16) / 390;
+    const rvol = elapsed >= 0.04 && avgVol > 0 && snap?.todayVolumeSip ? snap.todayVolumeSip / (avgVol * elapsed) : null;
     const trust = await getTrust(c.source_key);
+    const sc = c.score || {};
+    const { score, factors } = computeScore({
+      eventType: sc.event_type_final, direction: sc.direction, aiConfidence: Number(sc.confidence) || 0.3, aiImpact: Number(sc.impact) || 0, aiSurprise: Number(sc.surprise) || 0.3,
+      statedAmountUsd: Number(sc.stated_amount_usd) || 0, marketCapUsd: 0, isRumor: !!sc.is_rumor_or_opinion, isAnalyst: !!sc.is_analyst || sc.event_type_final === "analyst_upgrade",
+      sourceTrust: trust, hoursOpenSinceNews: (ms.now.getTime() - eff.getTime()) / 3600_000, hoursClosedSinceNews: (eff.getTime() - published.getTime()) / 3600_000,
+      movePctSinceNews: premove, rvol, spyDayPct,
+    }, (c.corroborations || []).length > 0);
+    scored.push({ c, sym, price, premove, trust, score, factors, line: factorLine(factors, score), avgVol, prevDollar: (snap?.prevDailyBar?.v || 0) * prevClose });
+  }
+  scored.sort((x, y) => y.score - x.score);
+
+  for (const s of scored) {
+    if (Date.now() > deadline) break;
+    const { c, sym, price, premove, trust, score } = s;
+    const published = new Date(c.published_at);
+    const asset = await alpaca.asset(sym).catch(() => null);
     const b = await brokerState();
-    const base: BuyProposal = {
+    const proposal: BuyProposal = {
       eventId: c.id, symbol: sym, price, sector: normalizeSector(c.score?.sector), newsUrl: c.url,
-      // Pre-market news counts from the open: the regular session had no chance to react yet.
       newsPublishedAt: effectivePublished(published, ms).toISOString(),
-      confidence: 1, sizePct: sizeFor(cfg.buy_target_pct, trust, 1), assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,
-      prevDayDollarVolume: (snap?.prevDailyBar?.v || 0) * (snap?.prevDailyBar?.c || 0), premovePct: premove,
+      confidence: s.factors.confidence, sizePct: sizeFromScore(score, pm.mark, cfg.buy_target_pct), assetClass: asset?.class || "unknown", tradable: !!asset?.tradable,
+      prevDayDollarVolume: s.prevDollar, avgDailyVolume: s.avgVol, premovePct: premove, score, passMark: pm.mark,
+      companyNamed: companyNamed(asset?.name || "", `${c.headline} ${c.summary || ""} ${(c.content || "").slice(0, 1500)}`),
     };
-    const gctx = { startEquity: Number(process.env.PILOT_START_EQUITY || 100000), emergencyBrake: process.env.TRADING_HALT === "true", now: ms.now, etDate: ms.etDate, marketOpen: ms.marketOpen, minutesSinceOpen: ms.minutesSinceOpen, minutesToClose: ms.minutesToClose, isFinalSession: ms.isFinalSession, newTradesToday: newToday, alreadyTradedEventIds: tradedEvents };
-
-    // Pre-check everything except the model's judgement before paying for a debate.
-    const pre = evaluateBuy(base, b.account, b.positions, b.orders, cfg, gctx);
-    if (!pre.ok || trust < MIN_TRUST_TO_TRADE) {
-      const why = trust < MIN_TRUST_TO_TRADE ? `source trust ${trust.toFixed(2)} below ${MIN_TRUST_TO_TRADE}` : pre.reasons.join("; ");
-      // Timing/capacity reasons may clear later; quality reasons are final.
-      const retryable = pre.reasons.every((r) => /^(market_open|entry_window|daily_trade_cap|open_position_cap|cash_never_negative|qty_positive|sector_cap|daily_loss_limit)/.test(r));
-      await sql()`update news_events set stage = ${retryable && trust >= MIN_TRUST_TO_TRADE ? "scored" : "skipped"}, reject_reason = ${`gate: ${why}`} where id = ${c.id}`;
-      const g = trust < MIN_TRUST_TO_TRADE ? { category: "low_trust", words: `the source's trust score (${Math.round(trust * 100)}) is below the ${Math.round(MIN_TRUST_TO_TRADE * 100)} minimum` } : gateCategory(pre.reasons);
-      await dec(c as EventRow, ms, { stage: "risk_gate", outcome: retryable && trust >= MIN_TRUST_TO_TRADE ? "waiting" : "blocked", category: g.category,
-        reason: retryable && trust >= MIN_TRUST_TO_TRADE ? `Good news, but ${g.words}. It will be tried again while it is still fresh.` : `Not bought: ${g.words}.` });
-      if (!retryable) log.push(`skip ${sym}: ${why}`);
-      if (retryable) break; // capacity/timing is shared by all candidates
-      continue;
-    }
-
-    debates++;
-    let d;
-    try {
-      d = await debate({
-        symbol: sym, headline: c.headline, summary: c.summary || "", content: c.content || "", url: c.url, sourceKey: c.source_key, sourceTrust: trust,
-        publishedAt: published.toISOString(), corroborations: (c.corroborations || []).length, price,
-        dayChangePct: prevClose ? ((price - prevClose) / prevClose) * 100 : 0, premovePct: premove, macro,
-        customInstructions: cfg.custom_instructions, rulesSummary: rulesSummary(cfg),
-      });
-    } catch (e) {
-      if (e instanceof BudgetExceeded) {
-        log.push(String(e.message));
-        return;
-      }
-      log.push(`debate failed for ${sym}: ${String(e).slice(0, 160)}`);
-      await dec(c as EventRow, ms, { stage: "debated", outcome: "waiting", category: "ai_error", reason: "The AI debate failed, so nothing was bought. It may be tried again while the news is fresh." });
-      continue;
-    }
-    await sql()`update news_events set debate = ${sql().json(d as never)} where id = ${c.id}`;
-    // The judge must quote the article word for word; a quote code cannot find means SKIP.
-    if (d.judge && d.judge.decision === "buy" && !quoteFound(d.judge.evidence_quote, c.headline, c.summary || "", c.content || "")) {
-      await sql()`update news_events set stage = 'skipped', reject_reason = ${"evidence quote not found word for word in the article"} where id = ${c.id}`;
-      log.push(`skip ${sym}: judge's evidence quote not found in the article`);
-      await dec(c as EventRow, ms, { stage: "debated", outcome: "skipped", category: "no_quote", reason: "The AI judge wanted to buy but its quote was not in the article word for word, so code said skip." });
-      continue;
-    }
-    if (!d.judge || d.judge.decision !== "buy") {
-      await sql()`update news_events set stage = 'skipped', reject_reason = ${`judge: ${d.judge?.reason || "no verdict"}`} where id = ${c.id}`;
-      log.push(`judge skipped ${sym}: ${d.judge?.reason?.slice(0, 120)}`);
-      await dec(c as EventRow, ms, { stage: "debated", outcome: "skipped", category: "judge_skip", reason: `After the bull/bear debate the judge said skip: ${d.judge?.reason || "no verdict"}` });
-      continue;
-    }
-    const proposal: BuyProposal = { ...base, confidence: d.judge.confidence, sizePct: sizeFor(cfg.buy_target_pct, trust, d.judge.confidence) };
-    const fresh2 = await brokerState();
-    const decision = evaluateBuy(proposal, fresh2.account, fresh2.positions, fresh2.orders, cfg, gctx);
+    const decision = evaluateBuy(proposal, b.account, b.positions, b.orders, cfg, gctx);
     if (!decision.ok) {
-      await sql()`update news_events set stage = 'skipped', reject_reason = ${`gate after debate: ${decision.reasons.join("; ")}`} where id = ${c.id}`;
-      log.push(`gate blocked ${sym}: ${decision.reasons.join("; ")}`);
       const g = gateCategory(decision.reasons);
-      await dec(c as EventRow, ms, { stage: "risk_gate", outcome: "blocked", category: g.category, reason: `The judge said buy (${Math.round(d.judge.confidence * 100)}% confident), but ${g.words}.` });
+      // Score, timing and capacity can change (prices, volume, pass mark): keep it shortlisted. Quality reasons are final.
+      const retryable = decision.reasons.every((r) => /^(min_score|market_open|entry_window|daily_trade_cap|open_position_cap|cash_never_negative|qty_positive|sector_cap|daily_loss_limit|confidence)/.test(r));
+      const note = decision.reasons.some((r) => r.startsWith("min_score")) ? `score ${score} below ${pm.mark}` : g.category;
+      const prev = (c.reject_reason as string | null) || "";
+      await sql()`update news_events set stage = ${retryable ? "scored" : "skipped"}, reject_reason = ${`gate: ${note}`} where id = ${c.id}`;
+      // Log a decision only when the verdict changes, not every minute.
+      if (prev !== `gate: ${note}`) {
+        await dec(c as EventRow, ms, { stage: "risk_gate", outcome: retryable ? "waiting" : "blocked", category: g.category,
+          reason: g.category === "low_score" ? `Buy score ${score} is below the pass mark ${pm.mark} (${s.line}). It is rescored while the news is fresh.`
+            : retryable ? `Scored ${score}, but ${g.words}. It will be tried again while it is still fresh.` : `Not bought (score ${score}): ${g.words}.` });
+        if (!retryable) log.push(`skip ${sym}: ${decision.reasons.join("; ").slice(0, 200)}`);
+      }
+      if (/^(market_open|entry_window|daily_trade_cap|open_position_cap|daily_loss_limit)/.test(decision.reasons[0] || "") && retryable) break; // shared limits: no other candidate can pass either
       continue;
     }
+    const sc = c.score || {};
+    const typeWords = EVENT_WORDS[sc.event_type_final] || "news";
+    const reason = `${typeWords[0].toUpperCase()}${typeWords.slice(1)}: ${sc.why || c.headline} Buy score ${score} (pass mark ${pm.mark}${pm.catchUp ? ", lowered to catch up to 20 trades" : ""}).`;
     const r = await placeBuy(proposal, decision, {
-      headline: c.headline, url: c.url, sourceKey: c.source_key, newsPublishedAt: published.toISOString(), reason: d.judge.reason,
-      bull: d.bull, bear: d.bear, evidenceQuote: d.judge.evidence_quote, catalystType: d.judge.catalyst_type, newsSnapshot: (c.content || c.summary || "").slice(0, 4000), confidence: d.judge.confidence, expectedMovePct: d.judge.expected_move_pct,
-      exitPlan: `${d.judge.exit_plan} Stop-loss $${decision.stopPrice}, take-profit $${decision.takeProfitPrice}, and sold by the close of trading day ${cfg.max_hold_days} at the latest.`,
+      headline: c.headline, url: c.url, sourceKey: c.source_key, newsPublishedAt: published.toISOString(), reason,
+      bull: `Score breakdown: ${s.line}.`, bear: `Size ${proposal.sizePct}% of the portfolio (5% at the pass mark, up to ${cfg.buy_target_pct}% at a score of 0.8).`,
+      evidenceQuote: c.headline, catalystType: sc.event_type_final, newsSnapshot: (c.content || c.summary || "").slice(0, 4000), confidence: s.factors.confidence, expectedMovePct: cfg.take_profit_pct,
+      exitPlan: `Stop-loss $${decision.stopPrice} (-${cfg.stop_loss_pct}%), take-profit $${decision.takeProfitPrice} (+${cfg.take_profit_pct}%), bad news about the stock sells it, and it is sold by the close of trading day ${cfg.max_hold_days} or the end of the pilot, whichever comes first.`,
       sector: proposal.sector,
       sourceTrust: trust,
     });
-    await sql()`update news_events set stage = ${r.placed ? "traded" : "skipped"}, reject_reason = ${r.placed ? null : r.note} where id = ${c.id}`;
+    await sql()`update news_events set stage = ${r.placed ? "traded" : "skipped"}, reject_reason = ${r.placed ? null : r.note},
+      score = ${sql().json({ ...sc, buy_score: score, factors: s.factors, pass_mark: pm.mark } as never)} where id = ${c.id}`;
     await dec(c as EventRow, ms, r.placed
-      ? { stage: "executed", outcome: "bought", category: "bought", reason: `Bought ${decision.qty} shares: ${d.judge.reason}` }
+      ? { stage: "executed", outcome: "bought", category: "bought", reason: `Bought ${decision.qty} shares: ${reason}` }
       : { stage: "risk_gate", outcome: "blocked", category: "rules", reason: `The order was not placed: ${r.note}` });
-    log.push(r.placed ? `BUY ${decision.qty} ${sym} (~$${Math.round(decision.qty * price)}): ${d.judge.reason}` : `buy not placed for ${sym}: ${r.note}`);
+    log.push(r.placed ? `BUY ${decision.qty} ${sym} (~$${Math.round(decision.qty * price)}) score ${score}: ${s.line}` : `buy not placed for ${sym}: ${r.note}`);
     tradedEvents.add(c.id);
+    gctx.newTradesToday++;
   }
 }
 

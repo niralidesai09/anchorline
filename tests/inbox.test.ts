@@ -93,7 +93,7 @@ describe("rule changes become versioned config the gate reads", () => {
   it("the gate follows the new rules immediately", () => {
     const r = applyChanges(base, [{ key: "max_position_pct", value_json: "5" }]);
     const d = evaluateBuy(
-      { eventId: "e", symbol: "ACME", price: 50, sector: "technology", newsUrl: "https://x.com/a", newsPublishedAt: "2026-12-15T15:30:00Z", confidence: 0.9, sizePct: 9, assetClass: "us_equity", tradable: true, prevDayDollarVolume: 1e9, premovePct: 0 },
+      { eventId: "e", symbol: "ACME", price: 50, sector: "technology", newsUrl: "https://x.com/a", newsPublishedAt: "2026-12-15T15:30:00Z", confidence: 0.9, sizePct: 9, assetClass: "us_equity", tradable: true, prevDayDollarVolume: 1e9, avgDailyVolume: 5e6, premovePct: 0 },
       { equity: 100_000, cash: 100_000, lastEquity: 100_000 }, [], [], r.config,
       { now: new Date("2026-12-15T16:00:00Z"), marketOpen: true, minutesSinceOpen: 60, minutesToClose: 300, isFinalSession: false, newTradesToday: 0, alreadyTradedEventIds: new Set() },
     );
@@ -147,7 +147,7 @@ describe("the five rule-change emails in the fix list, as the parser encodes the
     expect(r.config.trading_paused).toBe(false);
   });
   it("the emailed rules list matches the rules every view shows", () => {
-    expect(rulesInForce(base)).toContain(`about ${base.buy_target_pct}%`);
+    expect(rulesInForce(base)).toContain(`to ${base.buy_target_pct}% of the portfolio`);
     expect(rulesInForce(base)).not.toMatch(/for the rest of the pilot/);
   });
 });

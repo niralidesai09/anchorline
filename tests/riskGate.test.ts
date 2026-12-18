@@ -16,7 +16,7 @@ const prop = (over: Partial<BuyProposal> = {}): BuyProposal => ({
   eventId: "evt-1", symbol: "ACME", price: 50, sector: "technology",
   newsUrl: "https://www.example.com/acme-beats", newsPublishedAt: "2026-12-15T15:30:00Z",
   confidence: 0.8, sizePct: 9, assetClass: "us_equity", tradable: true,
-  prevDayDollarVolume: 500_000_000, premovePct: 1, ...over,
+  prevDayDollarVolume: 500_000_000, avgDailyVolume: 5_000_000, premovePct: 1, ...over,
 });
 // The brief's outer limits (buys up to 9%, sold within 3 trading days); the live defaults are tighter.
 const cfg: PilotConfig = normalizeConfig({ buy_target_pct: 9, max_hold_days: 3, stop_loss_pct: 3, take_profit_pct: 6, max_open_positions: 10, max_new_trades_per_day: 8 });
@@ -51,7 +51,7 @@ describe("risk gate: buys", () => {
   });
 
   it("never spends more than free cash, counting pending orders and the reserve", () => {
-    const poor: AccountSnapshot = { equity: 100_000, cash: 6_000, lastEquity: 100_000 };
+    const poor: AccountSnapshot = { equity: 100_000, cash: 9_000, lastEquity: 100_000 };
     const pending: OpenOrderSnapshot[] = [{ symbol: "XYZ", side: "buy", qty: 50, estPrice: 40 }];
     const d = evaluateBuy(prop(), poor, [], pending, cfg, ctx());
     const free = availableCash(poor, pending, cfg);
@@ -72,19 +72,21 @@ describe("risk gate: buys", () => {
     expect(evaluateBuy(prop({ symbol: "BTC/USD" }), acct, [], [], cfg, ctx()).ok).toBe(false);
   });
 
-  it("refuses penny stocks, illiquid stocks, stale news, and moves that already happened", () => {
+  it("refuses penny stocks, thinly traded stocks, stale news, and scores below the pass mark", () => {
     expect(evaluateBuy(prop({ price: 2 }), acct, [], [], cfg, ctx()).ok).toBe(false);
-    expect(evaluateBuy(prop({ prevDayDollarVolume: 1_000_000 }), acct, [], [], cfg, ctx()).ok).toBe(false);
+    expect(evaluateBuy(prop({ avgDailyVolume: 500_000 }), acct, [], [], cfg, ctx()).ok).toBe(false);
     expect(evaluateBuy(prop({ newsPublishedAt: "2026-12-14T10:00:00Z" }), acct, [], [], cfg, ctx()).ok).toBe(false);
-    expect(evaluateBuy(prop({ premovePct: 12 }), acct, [], [], cfg, ctx()).ok).toBe(false);
+    expect(evaluateBuy(prop({ score: 0.07, passMark: 0.08 }), acct, [], [], cfg, ctx()).ok).toBe(false);
+    expect(evaluateBuy(prop({ score: 0.08, passMark: 0.08 }), acct, [], [], cfg, ctx()).ok).toBe(true);
+    expect(evaluateBuy(prop({ score: 0.2, passMark: 0.01 }), acct, [], [], cfg, ctx()).ok).toBe(false); // no pass mark below 0.05
   });
 
   it("refuses low confidence", () => {
-    expect(evaluateBuy(prop({ confidence: 0.4 }), acct, [], [], cfg, ctx()).ok).toBe(false);
+    expect(evaluateBuy(prop({ confidence: 0.2 }), acct, [], [], cfg, ctx()).ok).toBe(false);
   });
 
   it("stops new buys after the daily loss limit", () => {
-    const down: AccountSnapshot = { equity: 96_000, cash: 96_000, lastEquity: 100_000 };
+    const down: AccountSnapshot = { equity: 94_000, cash: 94_000, lastEquity: 100_000 };
     expect(evaluateBuy(prop(), down, [], [], cfg, ctx()).ok).toBe(false);
   });
 
@@ -201,13 +203,25 @@ describe("config", () => {
   });
   it("defaults stay inside the brief (10% cap, buys up to 9%, sold within 3 trading days)", () => {
     expect(DEFAULT_CONFIG.max_position_pct).toBe(10);
-    expect(DEFAULT_CONFIG.buy_target_pct).toBeLessThanOrEqual(5);
-    expect(DEFAULT_CONFIG.buy_target_pct).toBeGreaterThanOrEqual(4);
-    expect(DEFAULT_CONFIG.max_open_positions).toBe(12);
+    expect(DEFAULT_CONFIG.buy_target_pct).toBeLessThanOrEqual(9);
+    expect(DEFAULT_CONFIG.buy_target_pct).toBeGreaterThanOrEqual(5);
+    expect(DEFAULT_CONFIG.max_open_positions).toBe(20);
+    expect(DEFAULT_CONFIG.min_score).toBe(0.08);
     expect(DEFAULT_CONFIG.max_hold_days).toBeLessThanOrEqual(3);
   });
-  it("twelve full-size positions never exceed the cash on hand", () => {
-    expect(DEFAULT_CONFIG.max_open_positions * DEFAULT_CONFIG.buy_target_pct + DEFAULT_CONFIG.cash_reserve_pct).toBeLessThan(100);
+  it("filling all 20 slots at full size never takes cash below zero: later buys shrink, then stop", () => {
+    const c = normalizeConfig({});
+    let a: AccountSnapshot = { equity: 100_000, cash: 100_000, lastEquity: 100_000 };
+    const held: PositionSnapshot[] = [];
+    for (let i = 0; i < 25; i++) {
+      const d = evaluateBuy(prop({ eventId: `e${i}`, symbol: `S${String.fromCharCode(65 + i)}`, sizePct: 9, sector: null }), a, held, [], c, ctx({ newTradesToday: i }));
+      if (d.ok) {
+        a = { ...a, cash: a.cash - d.qty * 50 };
+        held.push({ symbol: `S${String.fromCharCode(65 + i)}`, qty: d.qty, marketValue: d.qty * 50, currentPrice: 50 });
+      }
+      expect(a.cash).toBeGreaterThanOrEqual(0);
+    }
+    expect(held.length).toBeLessThanOrEqual(c.max_open_positions);
   });
 });
 
@@ -216,8 +230,8 @@ describe("safety stop, sell everything, last buy date and emergency brake", () =
     const down = { ...acct, equity: 91_900, lastEquity: 92_000, cash: 91_900 };
     expect(evaluateBuy(prop(), down, [], [], cfg, ctx({ startEquity: 100_000 })).ok).toBe(true);
   });
-  it("the daily safety stop blocks new buys after a 3% fall today", () => {
-    const down = { ...acct, equity: 96_000, lastEquity: 100_000, cash: 96_000 };
+  it("the daily safety stop blocks new buys after a 5% fall today", () => {
+    const down = { ...acct, equity: 94_000, lastEquity: 100_000, cash: 94_000 };
     const d = evaluateBuy(prop(), down, [], [], cfg, ctx());
     expect(d.ok).toBe(false);
     expect(d.reasons.join(" ")).toMatch(/daily_loss_limit/);

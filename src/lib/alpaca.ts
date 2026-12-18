@@ -65,6 +65,10 @@ export interface Snapshot {
   dailyBar?: { o: number; h: number; l: number; c: number; v: number };
   prevDailyBar?: { o: number; h: number; l: number; c: number; v: number };
   minuteBar?: { c: number };
+  /** Whole-market (SIP) 20-day average daily volume, completed sessions only. */
+  avgVolume20?: number;
+  /** Whole-market (SIP) volume so far today, up to about 16 minutes ago (free keys allow nothing newer). */
+  todayVolumeSip?: number;
 }
 
 export const alpaca = {
@@ -109,7 +113,11 @@ export const alpaca = {
     // 30-50x thinner than they are. Replace it with the whole-market (SIP) bar for the last completed session:
     // free keys may read SIP history older than 15 minutes. The live price stays on IEX (real time).
     const full = await prevDayBarsSip(symbols).catch(() => ({} as Record<string, PrevBar>));
-    for (const [sym, bar] of Object.entries(full)) if (snaps[sym]) snaps[sym].prevDailyBar = bar;
+    for (const [sym, bar] of Object.entries(full)) if (snaps[sym]) {
+      snaps[sym].prevDailyBar = { o: bar.o, h: bar.h, l: bar.l, c: bar.c, v: bar.v };
+      snaps[sym].avgVolume20 = bar.avg20;
+      snaps[sym].todayVolumeSip = bar.todayV;
+    }
     return snaps;
   },
   /** Price of a symbol at (or just after) a given time, from 1-minute bars. */
@@ -130,12 +138,12 @@ export const alpaca = {
   },
 };
 
-type PrevBar = { o: number; h: number; l: number; c: number; v: number };
+type PrevBar = { o: number; h: number; l: number; c: number; v: number; avg20: number; todayV: number };
 
 /** Last completed session's whole-market daily bar for each symbol (SIP, at least 16 minutes old). */
 async function prevDayBarsSip(symbols: string[]): Promise<Record<string, PrevBar>> {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const start = new Date(Date.now() - 10 * 86400_000).toISOString().slice(0, 10);
+  const start = new Date(Date.now() - 35 * 86400_000).toISOString().slice(0, 10);
   const end = new Date(Date.now() - 16 * 60000).toISOString();
   const out: Record<string, PrevBar> = {};
   for (let i = 0; i < symbols.length; i += 100) {
@@ -152,7 +160,10 @@ async function prevDayBarsSip(symbols: string[]): Promise<Record<string, PrevBar
     for (const [sym, bars] of Object.entries(all)) {
       const done = bars.filter((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) < today);
       const last = done[done.length - 1];
-      if (last) out[sym] = { o: last.o, h: last.h, l: last.l, c: last.c, v: last.v };
+      const recent = done.slice(-20);
+      const avg20 = recent.length ? recent.reduce((t, b) => t + b.v, 0) / recent.length : 0;
+      const todayBar = bars.find((b) => new Date(b.t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) === today);
+      if (last) out[sym] = { o: last.o, h: last.h, l: last.l, c: last.c, v: last.v, avg20, todayV: todayBar?.v ?? 0 };
     }
   }
   return out;

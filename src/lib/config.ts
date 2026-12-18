@@ -18,6 +18,8 @@ export const PilotConfigSchema = z.object({
   min_confidence: z.number().min(0).max(1),
   min_price: z.number().min(0).max(1000),
   min_dollar_volume: z.number().min(0), // yesterday's $ volume, liquidity floor
+  min_avg_volume: z.number().min(0).default(1_000_000), // 20-day average shares traded a day (whole US market)
+  min_score: z.number().min(0.05).max(0.9).default(0.08), // buy score pass mark (scoring.ts)
   max_open_positions: z.number().int().min(0).max(50),
   max_new_trades_per_day: z.number().int().min(0).max(50),
   no_entry_last_minutes: z.number().int().min(0).max(390),
@@ -40,21 +42,23 @@ export type PilotConfig = z.infer<typeof PilotConfigSchema>;
  */
 export const DEFAULT_CONFIG: PilotConfig = {
   max_position_pct: 10,
-  buy_target_pct: 4.5,
-  max_hold_days: 2,
-  cash_reserve_pct: 2,
+  buy_target_pct: 9,
+  max_hold_days: 3,
+  cash_reserve_pct: 5,
   max_sector_pct: 30,
-  daily_loss_limit_pct: 3,
-  stop_loss_pct: 2.5,
-  take_profit_pct: 4,
-  min_confidence: 0.6,
+  daily_loss_limit_pct: 5,
+  stop_loss_pct: 4,
+  take_profit_pct: 6,
+  min_confidence: 0.3,
   min_price: 5,
-  min_dollar_volume: 20_000_000,
-  max_open_positions: 12,
-  max_new_trades_per_day: 10,
+  min_dollar_volume: 0,
+  min_avg_volume: 1_000_000,
+  min_score: 0.08,
+  max_open_positions: 20,
+  max_new_trades_per_day: 20,
   no_entry_last_minutes: 30,
-  max_news_age_minutes: 180,
-  max_premove_pct: 5,
+  max_news_age_minutes: 1440,
+  max_premove_pct: 50,
   trading_paused: false,
   sell_everything: false,
   last_buy_date: null,
@@ -125,13 +129,14 @@ const fmtDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en
  */
 export function rulesList(c: PilotConfig): { rule: string; detail?: string }[] {
   const out: { rule: string; detail?: string }[] = [
-    { rule: `Each buy is about ${c.buy_target_pct}% of the portfolio, and never more than ${c.max_position_pct}% in one stock`, detail: "A stock that drifts above the cap is trimmed back." },
+    { rule: `Each buy is 5% to ${c.buy_target_pct}% of the portfolio, larger for a higher score, and never more than ${c.max_position_pct}% in one stock`, detail: "A stock that drifts above the cap is trimmed back." },
     { rule: `At most ${c.max_open_positions} positions open at once, and at most ${c.max_new_trades_per_day} new trades a day` },
     { rule: `Every position is sold within ${c.max_hold_days} trading ${c.max_hold_days === 1 ? "day" : "days"}, counting the day it was bought`, detail: `Stop-loss ${c.stop_loss_pct}% below the buy price and take-profit ${c.take_profit_pct}% above, any time. Everything is sold before the closing bell on the last day of the pilot.` },
     { rule: `Cash never goes below $0, counting orders still waiting to fill`, detail: `${c.cash_reserve_pct}% is always kept in cash.` },
     { rule: `Safety stop: after a ${c.daily_loss_limit_pct}% fall in one day, no new buys for the rest of that day`, detail: "Sales keep running." },
     { rule: `At most ${c.max_sector_pct}% of the portfolio in one sector` },
-    { rule: `Buys only on specific company news under ${Math.round(c.max_news_age_minutes / 60 * 10) / 10} hours old that the price has not already moved more than ${c.max_premove_pct}% on`, detail: `The AI judge must be at least ${Math.round(c.min_confidence * 100)}% confident and quote the article word for word.` },
+    { rule: `Buys only on good company news (earnings, FDA approval, contract win, insider buying, buyback, analyst upgrade, takeover target) that scores at least ${c.min_score}`, detail: `Score = impact × surprise × confidence × source trust × freshness × room to move × trading volume × market mood, +0.10 if another source confirms it. On the last night, if the pilot has fewer than 20 trades, the pass mark steps down to 0.06 three hours before the close and 0.05 two hours before.` },
+    { rule: `Only stocks at $${c.min_price} or more that trade at least ${(c.min_avg_volume / 1e6).toLocaleString("en-US")} million shares a day on average`, detail: "Bad news about a stock we hold sells it." },
     { rule: `No borrowing, no short selling, no options or crypto, paper money only`, detail: "Fixed for the pilot; no email can change it." },
   ];
   if (c.sell_everything) out.unshift({ rule: "Sell everything: all positions are being closed and nothing new is bought", detail: "Set by Karthik's email. A reply saying \"resume buying\" lifts it." });
