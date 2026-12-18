@@ -82,6 +82,16 @@ export async function reconcile(log: string[]) {
         continue;
       }
     }
+    if (t.status === "open") {
+      // A buy can be recorded while still partly filled: keep shares and average price in step with the broker's final fill.
+      const buy = orders.find((x) => x.client_order_id === t.client_order_id);
+      if (buy && num(buy.filled_qty) > 0 && (num(buy.filled_qty) !== Number(t.qty) || Math.abs(num(buy.filled_avg_price) - Number(t.entry_price)) > 1e-6)) {
+        await sql()`update trades set qty = ${num(buy.filled_qty)}, entry_price = ${num(buy.filled_avg_price)} where id = ${t.id}`;
+        log.push(`fill update: ${t.symbol} ${t.qty} -> ${buy.filled_qty} shares @ $${num(buy.filled_avg_price).toFixed(2)}`);
+        t.qty = num(buy.filled_qty);
+        t.entry_price = num(buy.filled_avg_price);
+      }
+    }
     if (t.status === "open" && !held.has(t.symbol)) {
       // Position gone: find the sell fills after entry.
       const sells = flat.filter((o) => o.symbol === t.symbol && o.side === "sell" && num(o.filled_qty) > 0 && o.filled_at && new Date(o.filled_at) >= new Date(t.entry_at));
