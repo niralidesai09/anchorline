@@ -46,7 +46,7 @@ export function checkFdaLabel(text: string): boolean {
   const t = text.toLowerCase();
   const fda = /\bfda\b[^.]{0,80}\b(approv|clear|authori[sz])/.test(t) || /\b(approv|clear|authori[sz])[a-z]*\b[^.]{0,60}\bfda\b/.test(t);
   const phase3 = /(phase (3|iii)|pivotal)[^.]{0,120}\b(met|meets|achiev|success|positive|statistically significant)/.test(t);
-  const notYet = /\b(pdufa|accept(ed|s)? (for|the) (filing|review)|submit|breakthrough|fast track|orphan)/.test(t) && !fda;
+  const notYet = /\bapprov[a-z]* (for|of|to (begin|start|initiate))[^.]{0,40}\b(trial|study|ind)\b/.test(t) || /\b(pdufa|accept(ed|s)? (for|the) (filing|review)|submit|breakthrough|fast track|orphan)/.test(t) && !fda;
   return (fda || phase3) && !notYet;
 }
 
@@ -151,7 +151,7 @@ const plain = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").
  */
 export function companyNamed(assetName: string, text: string): boolean {
   if (!assetName || FUND.test(assetName)) return false;
-  const words = plain(assetName).replace(/[^a-z0-9& .-]/g, " ").split(/\s+/).map((w) => w.replace(/[.,]+$/, "")).filter((w) => w.length >= 2 && !NAME_NOISE.has(w));
+  const words = plain(assetName).replace(/[^a-z0-9& .-]/g, " ").split(/\s+/).map((w) => w.replace(/\.(com|inc|co)$/, "").replace(/[.,]+$/, "")).filter((w) => w.length >= 2 && !NAME_NOISE.has(w));
   if (!words.length) return false;
   const hit = (w: string) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(plain(text));
   // The first real word; if it is short (e.g. "Walt" in The Walt Disney Company), the second word also counts.

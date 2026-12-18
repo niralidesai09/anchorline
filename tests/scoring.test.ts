@@ -55,6 +55,7 @@ describe("FDA label check", () => {
     expect(checkFdaLabel("Positive Phase 2 data presented at conference")).toBe(false);
     expect(checkFdaLabel("FDA accepted the filing for review, PDUFA date set")).toBe(false);
     expect(checkFdaLabel("Orphan drug designation granted in Australia")).toBe(false);
+    expect(checkFdaLabel("Alpha Tau Medical Receives FDA Approval for OUTSMART Clinical Trial")).toBe(false);
     expect(finalEventType({ event_type: "fda_approval", direction: "up" }, "Phase 2 results positive")).toBe("other");
     expect(finalEventType({ event_type: "contract_win", direction: "down" }, "x")).toBe("bad_news");
     expect(finalEventType({ event_type: "acquisition_target", direction: "up" }, "Palo Alto Networks to Acquire Clutch Security")).toBe("other");
@@ -88,5 +89,6 @@ describe("company named in the story", () => {
     expect(companyNamed("Energizer Holdings, Inc.", "Siemens Energy Signs €2.7 Billion Service Contract")).toBe(false);
     expect(companyNamed("Ormat Technologies, Inc.", "Orange Partners with Hiya")).toBe(false);
     expect(companyNamed("The Walt Disney Company", "Disney Receives Court Approval")).toBe(true);
+    expect(companyNamed("Amazon.com, Inc.", "Amazon signs contract with Relativity Space")).toBe(true);
   });
 });
